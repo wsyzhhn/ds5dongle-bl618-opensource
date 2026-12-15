@@ -775,7 +775,7 @@ void usb_gamepad_process_deferred(void)
     }
 
     set_report_entry_t entry;
-    while (set_report_queue &&
+    while (!usb_quiescing && set_report_queue &&
            xQueueReceive(set_report_queue, &entry, 0) == pdTRUE) {
         LOG_INF("[USB] Deferred SET_REPORT(0x%02x) → BT, %u bytes%s\n",
                entry.report_id, entry.len, entry.is_dse ? " (DSE)" : "");
@@ -1157,6 +1157,11 @@ void usbd_hid_get_report(uint8_t busid, uint8_t intf, uint8_t report_id,
                          uint8_t report_type, uint8_t **data, uint32_t *len)
 {
     (void)busid;
+
+    if (usb_quiescing) {
+        *len = 0;
+        return;
+    }
 
     if (intf == USB_INTF_KBD) {
         memset(kbd_idle_report, 0, sizeof(kbd_idle_report));
