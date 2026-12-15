@@ -522,3 +522,9 @@ The DS4 primer is queued from usb_task rather than sent in the Bluetooth state c
 - The USB output callback now accepts DS4 report `0x05` only while the BT manager is in `DS4_READY`; DS5 report `0x02` remains accepted only while `ds5_connected`.
 - Task-context output dispatch keeps the 31-byte DS4 payload separate from the DS5 SetStateData encoder and calls the DS4 output builder, which creates the 78-byte BT `0x11` report with the DS4 outgoing CRC.
 - This prepares the application-side output route for the DS4 persona, but it is dormant until the DS4 USB HID interface is registered and configured. No DS4 persona enumeration or hardware output test is claimed.
+
+
+## Bluetooth output persona isolation tightened — 2026-12-15
+
+- Tightened `bt_hid_host_send_output()` at the L2CAP transport boundary: in `DS4_READY`, only DS4 report ID `0x11` is admitted; in DS5/Edge `CONNECTED`, DS4 report ID `0x11` is rejected.
+- This closes a gap where the state gate admitted both DS4 and DS5 output formats during `DS4_READY`, despite the caller comments claiming only DS4 output was allowed. The USB task now has a DS4-specific `0x05` → DS4 BT `0x11` path, while DS5 SetStateData remains separate.
