@@ -18,6 +18,7 @@ target_sources(app PRIVATE
     src/bt_hid_host.c
     src/ds5_protocol.c
     src/ds4_protocol.c
+    src/ds4_input.c
     src/controller_detect.c
     src/controller_manager.c
     src/feature_transaction.c
