@@ -2031,7 +2031,8 @@ int bt_hid_host_send_output(const uint8_t *data, uint16_t len)
      * a DS5 CONNECTED session must never accept a DS4 0x11 report.
      */
     if (hid_ctx.state == BT_HID_STATE_DS4_READY &&
-        data[0] != DS4_BT_OUTPUT_REPORT_ID)
+        (data[0] != DS4_BT_OUTPUT_REPORT_ID ||
+         len != DS4_BT_OUTPUT_REPORT_SIZE))
         return -1;
     if (hid_ctx.state == BT_HID_STATE_CONNECTED &&
         data[0] == DS4_BT_OUTPUT_REPORT_ID)
