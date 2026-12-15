@@ -1,4 +1,5 @@
 #include "ds5_usb_audio.h"
+#include "usb_uac_dispatch.h"
 #include "audio.h"
 #include "state_mgr.h"
 #include "usbd_core.h"
@@ -344,7 +345,7 @@ static void audio_mic_ep_in_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 
 /* ---- CherryUSB weak callback overrides ---- */
 
-void usbd_audio_open(uint8_t busid, uint8_t intf)
+static void ds5_uac_open(uint8_t busid, uint8_t intf)
 {
     uintptr_t key = bflb_irq_save();
     if (audio_quiescing) {
@@ -376,7 +377,7 @@ void usbd_audio_open(uint8_t busid, uint8_t intf)
     }
 }
 
-void usbd_audio_close(uint8_t busid, uint8_t intf)
+static void ds5_uac_close(uint8_t busid, uint8_t intf)
 {
     if (intf == USB_AUDIO_INTF_STREAM) {
         usbd_ep_close(busid, USB_AUDIO_EP_OUT);
@@ -396,7 +397,7 @@ void usbd_audio_close(uint8_t busid, uint8_t intf)
     }
 }
 
-void usbd_audio_set_volume(uint8_t busid, uint8_t ep, uint8_t ch, int volume_db)
+static void ds5_uac_set_volume(uint8_t busid, uint8_t ep, uint8_t ch, int volume_db)
 {
     (void)busid; (void)ch;
     if (ep == USB_AUDIO_MIC_EP_IN) {
@@ -412,7 +413,7 @@ void usbd_audio_set_volume(uint8_t busid, uint8_t ep, uint8_t ch, int volume_db)
     state_mgr_set_volume((uint8_t)vol, (uint8_t)vol);
 }
 
-void usbd_audio_set_mute(uint8_t busid, uint8_t ep, uint8_t ch, bool mute)
+static void ds5_uac_set_mute(uint8_t busid, uint8_t ep, uint8_t ch, bool mute)
 {
     (void)busid; (void)ch;
     if (ep == USB_AUDIO_MIC_EP_IN) {
@@ -423,11 +424,37 @@ void usbd_audio_set_mute(uint8_t busid, uint8_t ep, uint8_t ch, bool mute)
     LOG_INF("[AUDIO] Mute = %d\n", mute);
 }
 
-uint32_t usbd_audio_get_sampling_freq(uint8_t busid, uint8_t ep)
+static uint32_t ds5_uac_get_sampling_freq(uint8_t busid, uint8_t ep)
 {
     (void)busid; (void)ep;
     return USB_AUDIO_SAMPLE_RATE;
 }
+
+
+/* CherryUSB exposes one global UAC callback set. Dispatch to the selected
+ * persona backend instead of linking competing DS4/DS5 callback definitions. */
+static const usb_uac_backend_ops_t ds5_uac_ops = {
+    .open = ds5_uac_open,
+    .close = ds5_uac_close,
+    .set_volume = ds5_uac_set_volume,
+    .set_mute = ds5_uac_set_mute,
+    .get_sampling_freq = ds5_uac_get_sampling_freq,
+};
+
+void usbd_audio_open(uint8_t busid, uint8_t intf)
+{ usb_uac_dispatch_open(busid, intf); }
+
+void usbd_audio_close(uint8_t busid, uint8_t intf)
+{ usb_uac_dispatch_close(busid, intf); }
+
+void usbd_audio_set_volume(uint8_t busid, uint8_t ep, uint8_t ch, int volume_db)
+{ usb_uac_dispatch_set_volume(busid, ep, ch, volume_db); }
+
+void usbd_audio_set_mute(uint8_t busid, uint8_t ep, uint8_t ch, bool mute)
+{ usb_uac_dispatch_set_mute(busid, ep, ch, mute); }
+
+uint32_t usbd_audio_get_sampling_freq(uint8_t busid, uint8_t ep)
+{ return usb_uac_dispatch_get_sampling_freq(busid, ep); }
 
 /* ---- Public API ---- */
 
@@ -440,6 +467,11 @@ void usb_audio_early_init(void)
 void usb_audio_register(uint8_t busid)
 {
     /* Called only after the previous persona has been drained/deinitialized. */
+    if (!usb_uac_register_backend(USB_UAC_PERSONA_DS5, &ds5_uac_ops) ||
+        !usb_uac_select_backend(USB_UAC_PERSONA_DS5)) {
+        LOG_ERR("[AUDIO] Failed to select DS5 UAC backend\\n");
+        return;
+    }
     uintptr_t key = bflb_irq_save();
     audio_quiescing = false;
     bflb_irq_restore(key);
