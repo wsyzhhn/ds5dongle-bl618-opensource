@@ -25,5 +25,4 @@ of malformed or unknown reports. This classifier does not infer a controller
 from HID handshake errors and does not distinguish DualSense Edge; Edge must be
 confirmed independently by validating Feature Report 0x70.
 
-These host tests do not validate Bluetooth transport, USB enumeration, audio,
-or hardware timing.
+The feature transaction tests cover one-outstanding-request semantics, report-ID matching,\nHIDP HANDSHAKE correlation, send/response retry budgets, timeout handling, and\n32-bit tick wraparound. This module is a tested building block; it is not yet\nwired into the live Bluetooth host callback.\n\nThese host tests do not validate Bluetooth transport, USB enumeration, audio,\nor hardware timing.
