@@ -17,8 +17,6 @@
 #define DS4_CALIBRATION_REPORT_LEN  41u
 #define DS4_FIRMWARE_REPORT_ID      0xA3u
 #define DS4_FIRMWARE_REPORT_LEN     49u
-#define DS4_PERUNIT_REPORT_ID       0x06u
-#define DS4_PERUNIT_REPORT_LEN      53u
 
 static controller_manager_event_t request(
     controller_manager_t *manager, controller_manager_state_t state,
@@ -42,7 +40,6 @@ uint16_t controller_manager_expected_length(const controller_manager_t *manager)
     case CONTROLLER_MANAGER_PROBE_DS5_CALIBRATION: return DS5_CALIBRATION_REPORT_LEN;
     case CONTROLLER_MANAGER_PROBE_DS4_CALIBRATION: return DS4_CALIBRATION_REPORT_LEN;
     case CONTROLLER_MANAGER_PROBE_DS4_FIRMWARE: return DS4_FIRMWARE_REPORT_LEN;
-    case CONTROLLER_MANAGER_PROBE_DS4_PERUNIT: return DS4_PERUNIT_REPORT_LEN;
     default: return 0; /* 0x22 and 0x70 currently have no proven exact size. */
     }
 }
@@ -129,8 +126,12 @@ controller_manager_event_t controller_manager_on_data(
         /* DS4 0xA3 firmware info is 49 bytes and is not CRC protected. */
         if (report_len != DS4_FIRMWARE_REPORT_LEN)
             return fail(manager);
-        return request(manager, CONTROLLER_MANAGER_PROBE_DS4_PERUNIT,
-                       DS4_PERUNIT_REPORT_ID, request_report_id);
+        /* Linux hid-playstation's DS4 bootstrap ends with the 49-byte,
+         * unprotected 0xA3 firmware-info report. There is no standard 0x06
+         * per-unit Feature report in the DS4 Bluetooth probe sequence. */
+        manager->outstanding = false;
+        manager->state = CONTROLLER_MANAGER_READY_DS4;
+        return CONTROLLER_MANAGER_EVENT_READY;
 
     case CONTROLLER_MANAGER_PROBE_DS4_PERUNIT:
         /* Captured DS4 BT 0x06 report: 48 data bytes + 4-byte CRC,
