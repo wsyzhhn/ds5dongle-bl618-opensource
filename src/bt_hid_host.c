@@ -245,6 +245,7 @@ static struct {
     const uint8_t *handshake_ids;
     volatile uint8_t handshake_count;
     volatile uint8_t handshake_next;
+    volatile uint8_t handshake_pending_rid; /* 0 = no outstanding GET_REPORT */
     volatile bool handshake_send_failed;
 
     bt_hid_input_cb_t  input_cb;
@@ -407,7 +408,11 @@ static void handshake_send_next(void)
 
     if (hid_ctx.handshake_next < hid_ctx.handshake_count) {
         uint8_t rid = hid_ctx.handshake_ids[hid_ctx.handshake_next];
+        if (hid_ctx.handshake_pending_rid != 0) {
+            return; /* Never pipeline GET_REPORTs: HIDP has no request transaction ID. */
+        }
         if (bt_hid_host_get_feature(rid) == 0) {
+            hid_ctx.handshake_pending_rid = rid;
             hid_ctx.handshake_next++;
             hid_ctx.handshake_send_failed = false;
         } else {
@@ -416,10 +421,10 @@ static void handshake_send_next(void)
         }
     } else if (hid_ctx.check_dse &&
                hid_ctx.state == BT_HID_STATE_HANDSHAKE) {
-        hid_ctx.check_dse = false;
-        hid_ctx.is_dse    = false;
-        LOG_INF("[HID] DualSense (non-Edge) assumed (handshake complete)\n");
-        set_state(BT_HID_STATE_CONNECTED);
+        /* Completion of unrelated feature requests is not proof that the
+         * 0x70 Edge probe was answered. Stay unclassified until that exact
+         * request returns DATA(0x70) or HANDSHAKE(INVALID_ID). */
+        LOG_WRN("[HID] Feature sequence exhausted without a definitive 0x70 response; type remains unknown\n");
     }
 }
 
@@ -436,16 +441,30 @@ static int l2cap_ctrl_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
     uint8_t param  = header & 0x0F;
 
     switch (trans) {
-    case HID_TRANS_HANDSHAKE:
+    case HID_TRANS_HANDSHAKE: {
         LOG_INF("[HID] Handshake: 0x%02x\n", param);
-        if (hid_ctx.check_dse && param == HID_HANDSHAKE_INVALID_ID) {
+        uint8_t completed_rid = hid_ctx.handshake_pending_rid;
+        if (completed_rid == 0) {
+            LOG_WRN("[HID] Unsolicited Handshake response ignored\n");
+            break;
+        }
+        hid_ctx.handshake_pending_rid = 0;
+
+        /* HIDP Handshake has no report ID. It can only be associated with
+         * the sole outstanding GET_REPORT. INVALID_ID for 0x09/0x20/0x22/0x05
+         * says nothing about the controller family. */
+        if (hid_ctx.check_dse && completed_rid == 0x70 &&
+            param == HID_HANDSHAKE_INVALID_ID) {
             hid_ctx.check_dse = false;
             hid_ctx.is_dse    = false;
-            LOG_INF("[HID] DualSense (non-Edge) confirmed\n");
+            LOG_INF("[HID] DualSense (non-Edge): exact 0x70 probe returned INVALID_ID\n");
             set_state(BT_HID_STATE_CONNECTED);
+        } else if (completed_rid == 0x70) {
+            LOG_WRN("[HID] 0x70 probe ended with handshake status 0x%02x; controller type remains unknown\n", param);
         }
         handshake_send_next();
         break;
+    }
 
     case HID_TRANS_DATA:
         if (param == HID_REPORT_FEATURE) {
@@ -456,6 +475,13 @@ static int l2cap_ctrl_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
 
                 feature_cache_store(rid, data + 2, len - 2);
 
+                if (rid != hid_ctx.handshake_pending_rid) {
+                    LOG_WRN("[HID] Feature report 0x%02x does not match outstanding GET_REPORT 0x%02x; cached but not advancing handshake\n",
+                            rid, hid_ctx.handshake_pending_rid);
+                    break;
+                }
+                hid_ctx.handshake_pending_rid = 0;
+
                 if (rid == 0x70 && hid_ctx.check_dse) {
                     hid_ctx.check_dse = false;
                     hid_ctx.is_dse    = true;
@@ -463,11 +489,11 @@ static int l2cap_ctrl_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
                     dse_on_edge_detected();
                     set_state(BT_HID_STATE_CONNECTED);
                 }
+                handshake_send_next();
             } else {
                 LOG_WRN("[HID] Feature DATA too short (len=%d), skipping\n",
                        len);
             }
-            handshake_send_next();
         }
         break;
 
@@ -929,6 +955,7 @@ static void conn_disconnected(struct bt_conn *conn, uint8_t reason)
     hid_ctx.check_dse = false;
     hid_ctx.handshake_next  = 0;
     hid_ctx.handshake_count = 0;
+    hid_ctx.handshake_pending_rid = 0;
     hid_ctx.handshake_send_failed = false;
     hid_ctx.security_pending = false;
     hid_ctx.security_done = false;
