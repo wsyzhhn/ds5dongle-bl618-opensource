@@ -297,3 +297,16 @@ Added `src/controller_manager.c/.h` as a pure state machine. It is compiled into
 - The manager accepts only the expected Report ID for the outstanding step. It is deliberately separate from `feature_transaction`; the live integration must compose the two so request deadlines/retries and manager transitions cannot diverge.
 
 Host CI run [49455665669](https://github.com/wsyzhhn/ds5dongle-bl618-opensource/actions/runs/49455665669) passed the manager test and all existing host test groups. This is not a firmware build and does not validate a physical DS4, DS5, or Edge controller.
+
+
+### DS4 Feature Report 0x06 cross-check — 2026-12-15
+
+The DS4 bootstrap manager now follows the reference three-report order rather than stopping after family identification:
+
+- `0x05`: 41-byte Bluetooth calibration report; incoming Feature CRC required.
+- `0xA3`: 49-byte firmware/date report; exact length required, no CRC (confirmed by Linux `hid-playstation.c`).
+- `0x06`: PS4 Developer Wiki's DS4-BT capture documents this as the same version/date payload as `0xA3`, with a trailing CRC. Its byte-index table places CRC at frame offsets 50–53; after stripping the one-byte HIDP header, the Feature DATA body is 53 bytes total (Report ID + 48 data bytes + 4-byte CRC). The manager therefore requires exactly 53 bytes and a valid incoming `0xA3)-seed CRC before it reports `READY_DS4`.
+
+The `0x06` wire-size/CRC rule is based on a community reverse-engineering capture, not a vendor specification or Linux kernel implementation. It is a substantially better basis than guessing, but still requires confirmation against physical DS4 hardware. The source capture says the data appears identical across two controllers; do not use its date/version payload as a unique device identity.
+
+References: [PS4 Developer Wiki — DS4-BT, Feature Reports 0x06 and 0xA3](https://www.psdevwiki.com/ps4/DS4-BT#HID_features_reports), [Linux hid-playstation.c](https://github.com/torvalds/linux/blob/master/drivers/hid/hid-playstation.c).
