@@ -16,6 +16,12 @@ static uint8_t  prefetch_next        = 0;
 static uint64_t prefetch_last_us     = 0;
 static bool     prefetch_mark_ready  = false;
 
+/* R04 control hand-off can return WOULD_BLOCK. Keep Edge setup commands
+ * pending until the SDK accepts them instead of silently losing the sequence. */
+static bool     edge_echo_pending    = false;
+static bool     unlock_send_pending  = false;
+static uint64_t post_save_retry_us   = 0;
+
 static void prefetch_start(bool mark_ready_after)
 {
     prefetch_next       = 0x70;
@@ -35,27 +41,15 @@ bool dse_profiles_ready(void)
 
 void dse_on_edge_detected(void)
 {
-    /* 1) SET 0x65: verbatim echo of the 0x20 firmware report body
-     *    (no CRC recompute, matches native host behaviour). */
-    const uint8_t *fw_body;
-    uint16_t fw_len;
-    if (bt_hid_host_get_cached_feature(0x20, &fw_body, &fw_len) &&
-        fw_len >= 61) {
-        bt_hid_host_set_feature(0x65, fw_body, 61);
-    }
-
-    /* 2) SET 0x80 {0x70, 0x01, ...}: profile unlock.
-     *    Must carry a valid CRC32 trailer. */
-    uint8_t unlock[59];
-    memset(unlock, 0, sizeof(unlock));
-    unlock[0] = 0x70;
-    unlock[1] = 0x01;
-    bt_hid_host_set_feature_crc(0x80, unlock, sizeof(unlock));
-
-    unlock_started_us = bflb_mtimer_get_time_us();
-    unlock_phase      = 1;
-    profiles_ready    = false;
-    LOG_INF("[DSE] Unlock sequence started\n");
+    /* Defer both control writes to dse_task. That task can retry a transient
+     * BT_HID_SEND_WOULD_BLOCK without running a retry loop in the BT callback. */
+    edge_echo_pending   = true;
+    unlock_send_pending = true;
+    unlock_started_us   = 0;
+    unlock_phase        = 0;
+    profiles_ready      = false;
+    post_save_retry_us  = 0;
+    LOG_INF("[DSE] Edge setup queued for non-blocking BT hand-off\n");
 }
 
 void dse_on_control_packet(const uint8_t *pkt, uint16_t size)
@@ -71,6 +65,7 @@ void dse_on_profile_write(uint8_t report_id)
     if (report_id >= 0x60 && report_id <= 0x62) {
         profile_written_us = bflb_mtimer_get_time_us();
         post_save_round    = 0;
+        post_save_retry_us  = 0;
     }
 }
 
@@ -78,22 +73,70 @@ void dse_task(void)
 {
     uint64_t now_us = bflb_mtimer_get_time_us();
 
-    /* --- Paced prefetch sequencer: one profile GET per 80 ms --- */
-    if (prefetch_next != 0) {
-        if (bt_hid_host_get_state() != BT_HID_STATE_CONNECTED) {
-            prefetch_next       = 0;
-            prefetch_mark_ready = false;
-            return;
+    if (bt_hid_host_get_state() != BT_HID_STATE_CONNECTED) {
+        if (edge_echo_pending || unlock_send_pending || unlock_phase != 0) {
+            edge_echo_pending = false;
+            unlock_send_pending = false;
+            unlock_phase = 0;
+            profiles_ready = true;
         }
-        if (now_us - prefetch_last_us >= 80000ULL) {
-            prefetch_last_us = now_us;
-            bt_hid_host_get_feature(prefetch_next);
+        if (prefetch_next != 0) {
+            prefetch_next = 0;
+            prefetch_mark_ready = false;
+        }
+        return;
+    }
+
+    /* Edge setup order is significant: echo firmware data first, then unlock.
+     * WOULD_BLOCK keeps the current operation pending for the next task tick. */
+    if (edge_echo_pending) {
+        const uint8_t *fw_body = NULL;
+        uint16_t fw_len = 0;
+        if (bt_hid_host_get_cached_feature(0x20, &fw_body, &fw_len) &&
+            fw_len >= 61) {
+            int rc = bt_hid_host_set_feature(0x65, fw_body, 61);
+            if (rc == BT_HID_SEND_WOULD_BLOCK)
+                return;
+            if (rc < 0)
+                LOG_WRN("[DSE] Firmware echo SET 0x65 rejected rc=%d\\n", rc);
+        }
+        edge_echo_pending = false;
+    }
+
+    if (unlock_send_pending) {
+        uint8_t unlock[59];
+        memset(unlock, 0, sizeof(unlock));
+        unlock[0] = 0x70;
+        unlock[1] = 0x01;
+        int rc = bt_hid_host_set_feature_crc(0x80, unlock, sizeof(unlock));
+        if (rc == BT_HID_SEND_WOULD_BLOCK)
+            return;
+        unlock_send_pending = false;
+        if (rc < 0) {
+            profiles_ready = true;
+            LOG_WRN("[DSE] Initial profile unlock rejected rc=%d\\n", rc);
+        } else {
+            unlock_started_us = now_us;
+            unlock_phase = 1;
+            profiles_ready = false;
+            LOG_INF("[DSE] Unlock sequence started\\n");
+        }
+    }
+
+    /* --- Paced prefetch sequencer: one profile GET per 80 ms --- */
+    if (prefetch_next != 0 && now_us - prefetch_last_us >= 80000ULL) {
+        int rc = bt_hid_host_get_feature(prefetch_next);
+        prefetch_last_us = now_us;
+        if (rc != BT_HID_SEND_WOULD_BLOCK) {
+            if (rc < 0)
+                LOG_WRN("[DSE] Profile GET 0x%02x rejected rc=%d\\n",
+                        prefetch_next, rc);
             if (prefetch_next == 0x7B) {
                 prefetch_next = 0;
                 if (prefetch_mark_ready) {
                     prefetch_mark_ready = false;
-                    profiles_ready      = true;
-                    LOG_INF("[DSE] Profile snapshot ready\n");
+                    profiles_ready = true;
+                    LOG_INF("[DSE] Profile snapshot ready\\n");
                 }
             } else {
                 prefetch_next++;
@@ -101,51 +144,53 @@ void dse_task(void)
         }
     }
 
-    /* --- Post-save snapshot regeneration --- */
+    /* --- Post-save snapshot regeneration. Retry transient back-pressure at
+     * a bounded 80 ms cadence without advancing the sequence. --- */
     if (profile_written_us != 0) {
-        if (bt_hid_host_get_state() != BT_HID_STATE_CONNECTED) {
-            profile_written_us = 0;
-            post_save_round    = 0;
-            return;
-        }
         uint64_t since_write_us = now_us - profile_written_us;
+        bool retry_due = (post_save_retry_us == 0) ||
+                         (now_us - post_save_retry_us >= 80000ULL);
 
-        if (post_save_round == 0 && since_write_us >= 500000ULL) {
+        if (post_save_round == 0 && since_write_us >= 500000ULL && retry_due) {
             uint8_t unlock[59];
             memset(unlock, 0, sizeof(unlock));
             unlock[0] = 0x70;
             unlock[1] = 0x01;
-            bt_hid_host_set_feature_crc(0x80, unlock, sizeof(unlock));
-            post_save_round = 1;
-            LOG_INF("[DSE] Post-save: re-sent 0x80\n");
+            int rc = bt_hid_host_set_feature_crc(0x80, unlock, sizeof(unlock));
+            post_save_retry_us = now_us;
+            if (rc != BT_HID_SEND_WOULD_BLOCK) {
+                post_save_round = 1;
+                if (rc < 0)
+                    LOG_WRN("[DSE] Post-save unlock rejected rc=%d\\n", rc);
+                else
+                    LOG_INF("[DSE] Post-save: re-sent 0x80\\n");
+            }
         } else if (post_save_round >= 1 && post_save_round <= 6 &&
                    since_write_us >= 1000000ULL +
-                       250000ULL * (uint64_t)(post_save_round - 1)) {
-            bt_hid_host_get_feature(0x81);
-            post_save_round++;
+                       250000ULL * (uint64_t)(post_save_round - 1) &&
+                   retry_due) {
+            int rc = bt_hid_host_get_feature(0x81);
+            post_save_retry_us = now_us;
+            if (rc != BT_HID_SEND_WOULD_BLOCK) {
+                if (rc < 0)
+                    LOG_WRN("[DSE] Post-save GET 0x81 rejected rc=%d\\n", rc);
+                post_save_round++;
+            }
         } else if (post_save_round == 7 && since_write_us >= 5500000ULL) {
             prefetch_start(false);
-            post_save_round    = 8;
+            post_save_round = 8;
             profile_written_us = 0;
-            LOG_INF("[DSE] Post-save: profile snapshot refetch started\n");
+            post_save_retry_us = 0;
+            LOG_INF("[DSE] Post-save: profile snapshot refetch started\\n");
         }
     }
 
-    /* --- Unlock wait: ~4 s after SET 0x80, start paced prefetch --- */
-    if (unlock_phase == 0)
-        return;
-
-    if (bt_hid_host_get_state() != BT_HID_STATE_CONNECTED) {
-        unlock_phase   = 0;
-        profiles_ready = true;
-        return;
-    }
-
+    /* --- Unlock wait: ~4 s after accepted SET 0x80, start paced prefetch --- */
     if (unlock_phase == 1 &&
         now_us - unlock_started_us >= 4000000ULL) {
         prefetch_start(true);
         unlock_phase = 0;
-        LOG_INF("[DSE] Unlock wait done, prefetching profile reports\n");
+        LOG_INF("[DSE] Unlock wait done, prefetching profile reports\\n");
     }
 }
 
@@ -156,6 +201,9 @@ void dse_reset(void)
     profiles_ready      = true;
     profile_written_us  = 0;
     post_save_round     = 0;
+    post_save_retry_us  = 0;
+    edge_echo_pending   = false;
+    unlock_send_pending = false;
     prefetch_next       = 0;
     prefetch_last_us    = 0;
     prefetch_mark_ready = false;
