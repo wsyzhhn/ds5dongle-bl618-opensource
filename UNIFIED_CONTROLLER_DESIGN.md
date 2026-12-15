@@ -136,3 +136,24 @@ The imported DS4 protocol files retain their original `ds4_*` symbols and `DS4_*
 - [ ] DS5 Edge remains a separate refinement: do not label Edge based on report ID 0x31 alone or on an uncorrelated `INVALID_ID`; validate the outstanding Feature Report 0x70 response first.
 
 This is a pure source/test milestone only. It does not change runtime behavior and does not establish that the firmware compiles for BL616/BL618.
+
+
+## Runtime callback audit — important ordering constraints
+
+The source audit confirms the current DS5 runtime is not safe to reuse unchanged for mixed controllers:
+
+1. `l2cap_intr_connected()` invokes the DS5 primer callback immediately, before the controller type is known. The primer is a DS5 `0x32` extended output report and must not be sent to a DS4.
+2. `main.c:on_hid_state(HANDSHAKE)` sends the same DS5 primer again. Both call sites must become persona-gated, not merely the early callback.
+3. The current DS5 handshake sequence requests `0x09, 0x20, 0x22, 0x05, 0x70`. It treats any `INVALID_ID` while `check_dse` is set as proof of ordinary DualSense. This is not a valid family discriminator.
+4. The DS4 reference's handshake sequence is `0x05, 0xA3, 0x06`; its `0x05` request also switches the controller from minimal input reports to full `0x11` reports. This gives a concrete DS4 initialization dependency, but the two projects' request/response transport semantics still need exact correlation before combining sequences.
+5. The BT interrupt callback currently forwards every input report to the DS5-only parser. The new detector must run before persona-specific callbacks, and DS4 packets must be routed to a DS4 path rather than dropped by the DS5 length/parser checks.
+6. `usb_task()` initializes the DS5 USB descriptor/persona at boot, before a controller is detected. The final architecture must delay initial USB persona registration or explicitly start in a neutral/dongle persona; a runtime report switch alone is insufficient.
+
+The per-connection detection latch is now implemented and host-tested: it selects the first valid DS4/DS5 input report, rejects contradictory packets without changing the selected type, and resets explicitly for a new connection. It is not yet wired into the Bluetooth callback. No primer, USB, audio, or runtime behavior has been changed in this milestone.
+
+### Next runtime work
+
+- Add request correlation (outstanding Feature Report ID, transaction type, bounded timeout/retry) before treating any feature response or handshake result as evidence.
+- Confirm the exact first-input behavior for DS5 when the DS5 primer is withheld; if DS5 requires a primer to emit its identifying input report, identify a safe non-persona-specific bootstrap or use a validated feature response.
+- Refactor callbacks so only the confirmed persona receives its primer/output/input/audio callbacks.
+- Implement USB lifecycle only after the above bootstrap is proven; preserve the DS5 path as the regression baseline.
