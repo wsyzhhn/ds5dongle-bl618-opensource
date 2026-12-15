@@ -77,3 +77,11 @@ jobs:
             -o /tmp/test_usb_ep_cancel_witness
       - name: Run USB endpoint cancel witness tests
         run: /tmp/test_usb_ep_cancel_witness
+
+      - name: Build DS4 input decode tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Isrc \
+            tests/test_ds4_input.c src/ds4_input.c src/ds4_protocol.c \
+            -o /tmp/test_ds4_input
+      - name: Run DS4 input decode tests
+        run: /tmp/test_ds4_input
