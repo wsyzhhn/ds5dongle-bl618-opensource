@@ -19,7 +19,7 @@ static uint32_t feature_report_crc32(const uint8_t *data, uint16_t len)
 {
     uint32_t crc = 0xFFFFFFFFu;
     crc = crc32_le_byte(crc, FEATURE_REPORT_CRC_SEED);
-    for (uint16_t i = 0; i < len; i++)
+    for (uint32_t i = 0; i < (uint32_t)len; i++)
         crc = crc32_le_byte(crc, data[i]);
     return ~crc;
 }
