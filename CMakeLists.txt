@@ -22,6 +22,7 @@ target_sources(app PRIVATE
     src/controller_manager.c
     src/feature_transaction.c
     src/feature_report_validate.c
+    src/usb_persona.c
     src/usb_gamepad.c
     src/ds5_usb_audio.c
     src/audio.c
