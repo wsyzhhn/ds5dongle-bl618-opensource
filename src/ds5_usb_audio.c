@@ -218,6 +218,7 @@ static int16_t mic_ring[MIC_RING_SIZE * USB_AUDIO_MIC_CHANNELS];
 static volatile uint32_t mic_ring_wr = 0;
 static volatile uint32_t mic_ring_rd = 0;
 static volatile bool     mic_active = false;
+static volatile bool     audio_quiescing = false;
 
 static uint8_t USB_NOCACHE_RAM_SECTION iso_mic_tx_buf[USB_AUDIO_MIC_MPS];
 
@@ -329,9 +330,19 @@ static void audio_mic_ep_in_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 
 void usbd_audio_open(uint8_t busid, uint8_t intf)
 {
+    if (__atomic_load_n(&audio_quiescing, __ATOMIC_ACQUIRE))
+        return;
+
     if (intf == USB_AUDIO_INTF_STREAM) {
         LOG_INF("[AUDIO] Speaker stream opened\n");
         __atomic_store_n(&stream_active, true, __ATOMIC_RELEASE);
+        /* Recheck after publishing active: quiesce may have closed admission
+         * between the first check and this store. No endpoint is submitted
+         * until after this second check. */
+        if (__atomic_load_n(&audio_quiescing, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&stream_active, false, __ATOMIC_RELEASE);
+            return;
+        }
         pcm_write_pos = 0;
         pcm_write_idx = 0;
         pcm_ready = false;
@@ -342,6 +353,10 @@ void usbd_audio_open(uint8_t busid, uint8_t intf)
     } else if (intf == USB_AUDIO_INTF_MIC) {
         LOG_INF("[AUDIO] Mic stream opened\n");
         __atomic_store_n(&mic_active, true, __ATOMIC_RELEASE);
+        if (__atomic_load_n(&audio_quiescing, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&mic_active, false, __ATOMIC_RELEASE);
+            return;
+        }
         mic_ring_wr = 0;
         mic_ring_rd = 0;
         audio_set_mic_active(true);
@@ -408,6 +423,8 @@ void usb_audio_early_init(void)
 
 void usb_audio_register(uint8_t busid)
 {
+    /* Called only after the previous persona has been drained/deinitialized. */
+    __atomic_store_n(&audio_quiescing, false, __ATOMIC_RELEASE);
     usb_audio_early_init();
 
     usbd_add_interface(busid, usbd_audio_init_intf(
@@ -449,6 +466,8 @@ bool usb_audio_is_active(void)
 
 void usb_audio_quiesce(void)
 {
+    /* Close the class-level admission gate before clearing stream state. */
+    __atomic_store_n(&audio_quiescing, true, __ATOMIC_RELEASE);
     usb_audio_stop();
     usb_audio_mic_stop();
     audio_set_mic_active(false);
@@ -456,7 +475,8 @@ void usb_audio_quiesce(void)
 
 bool usb_audio_is_quiesced(void)
 {
-    return !__atomic_load_n(&stream_active, __ATOMIC_ACQUIRE) &&
+    return __atomic_load_n(&audio_quiescing, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&stream_active, __ATOMIC_ACQUIRE) &&
            !__atomic_load_n(&mic_active, __ATOMIC_ACQUIRE) &&
            !__atomic_load_n(&audio_out_read_pending, __ATOMIC_ACQUIRE) &&
            !__atomic_load_n(&mic_in_write_pending, __ATOMIC_ACQUIRE);
