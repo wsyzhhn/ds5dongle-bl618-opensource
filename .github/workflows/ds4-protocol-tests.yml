@@ -44,3 +44,10 @@ jobs:
             -o /tmp/test_feature_transaction
       - name: Run feature transaction tests
         run: /tmp/test_feature_transaction
+      - name: Build USB persona lifecycle tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Isrc \
+            tests/test_usb_persona.c src/usb_persona.c \
+            -o /tmp/test_usb_persona
+      - name: Run USB persona lifecycle tests
+        run: /tmp/test_usb_persona
