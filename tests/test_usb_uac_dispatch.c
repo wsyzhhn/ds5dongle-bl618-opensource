@@ -3,13 +3,21 @@
 #include "usb_uac_dispatch.h"
 
 static int a_open, b_open, a_vol, b_vol;
-static bool a_quiesced, b_quiesced;
+static bool a_quiesced, b_quiesced;\nstatic bool a_mute = true, b_mute = false;
 static void ao(uint8_t x, uint8_t y) { (void)x; (void)y; a_open++; }
 static void bo(uint8_t x, uint8_t y) { (void)x; (void)y; b_open++; }
 static void av(uint8_t x, uint8_t y, uint8_t z, int v)
 { (void)x; (void)y; (void)z; a_vol = v; }
 static void bv(uint8_t x, uint8_t y, uint8_t z, int v)
 { (void)x; (void)y; (void)z; b_vol = v; }
+static int ag(uint8_t x, uint8_t y, uint8_t z)
+{ (void)x; (void)y; (void)z; return -17; }
+static int bg(uint8_t x, uint8_t y, uint8_t z)
+{ (void)x; (void)y; (void)z; return -23; }
+static bool am(uint8_t x, uint8_t y, uint8_t z)
+{ (void)x; (void)y; (void)z; return a_mute; }
+static bool bm(uint8_t x, uint8_t y, uint8_t z)
+{ (void)x; (void)y; (void)z; return b_mute; }
 static uint32_t ar(uint8_t x, uint8_t y) { (void)x; (void)y; return 32000; }
 static uint32_t br(uint8_t x, uint8_t y) { (void)x; (void)y; return 48000; }
 static void aq(void) { a_quiesced = false; }
@@ -21,11 +29,11 @@ int main(void)
 {
     const usb_uac_backend_ops_t a = {
         .open = ao, .set_volume = av, .get_sampling_freq = ar,
-        .quiesce = aq, .is_quiesced = aiq
+        .get_volume = ag, .get_mute = am,\n        .quiesce = aq, .is_quiesced = aiq
     };
     const usb_uac_backend_ops_t b = {
         .open = bo, .set_volume = bv, .get_sampling_freq = br,
-        .quiesce = bq, .is_quiesced = biq
+        .get_volume = bg, .get_mute = bm,\n        .quiesce = bq, .is_quiesced = biq
     };
 
     assert(usb_uac_active_backend() == USB_UAC_PERSONA_NONE);
@@ -39,7 +47,7 @@ int main(void)
     usb_uac_dispatch_open(0, 1);
     usb_uac_dispatch_set_volume(0, 1, 0, -10);
     assert(a_open == 1 && b_open == 0 && a_vol == -10);
-    assert(usb_uac_dispatch_get_sampling_freq(0, 1) == 32000);
+    assert(usb_uac_dispatch_get_sampling_freq(0, 1) == 32000);\n    assert(usb_uac_dispatch_get_volume(0, 1, 0) == -17);\n    assert(usb_uac_dispatch_get_mute(0, 1, 0));
 
     assert(!usb_uac_select_backend(USB_UAC_PERSONA_DS5));
     assert(!usb_uac_register_backend(USB_UAC_PERSONA_DS4, &b));
@@ -51,13 +59,13 @@ int main(void)
     assert(usb_uac_is_quiesced());
     assert(usb_uac_select_backend(USB_UAC_PERSONA_NONE));
     usb_uac_dispatch_open(0, 1);
-    assert(a_open == 1 && usb_uac_dispatch_get_sampling_freq(0, 1) == 0);
+    assert(a_open == 1 && usb_uac_dispatch_get_sampling_freq(0, 1) == 0);\n    assert(usb_uac_dispatch_get_volume(0, 1, 0) == 0);\n    assert(!usb_uac_dispatch_get_mute(0, 1, 0));
 
     assert(usb_uac_select_backend(USB_UAC_PERSONA_DS5));
     usb_uac_dispatch_open(0, 1);
     usb_uac_dispatch_set_volume(0, 1, 0, -5);
     assert(a_open == 1 && b_open == 1 && b_vol == -5);
-    assert(usb_uac_dispatch_get_sampling_freq(0, 1) == 48000);
+    assert(usb_uac_dispatch_get_sampling_freq(0, 1) == 48000);\n    assert(usb_uac_dispatch_get_volume(0, 1, 0) == -23);\n    assert(!usb_uac_dispatch_get_mute(0, 1, 0));
     assert(usb_uac_begin_quiesce());
     assert(!usb_uac_is_quiesced());
     assert(!usb_uac_select_backend(USB_UAC_PERSONA_NONE));
