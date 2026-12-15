@@ -29,6 +29,7 @@
 /* ---- USB report IDs (DS4 v2 wired persona, 054C:09CC) ---- */
 #define DS4_USB_INPUT_REPORT_ID     0x01  /* 63-byte state block */
 #define DS4_USB_OUTPUT_REPORT_ID    0x05  /* rumble/LED/volume output */
+#define DS4_USB_OUTPUT_PAYLOAD_SIZE 31    /* payload bytes, excluding report ID */
 
 /* ---- Feature report IDs ---- */
 #define DS4_FEATURE_REPORT_CALIBRATION_BT  0x05  /* BT: 36B calibration + CRC */
