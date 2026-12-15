@@ -19,6 +19,7 @@ target_sources(app PRIVATE
     src/ds5_protocol.c
     src/ds4_protocol.c
     src/controller_detect.c
+    src/controller_manager.c
     src/feature_transaction.c
     src/feature_report_validate.c
     src/usb_gamepad.c
