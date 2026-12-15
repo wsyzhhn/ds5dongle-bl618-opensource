@@ -50,12 +50,10 @@ typedef void (*bt_hid_state_cb_t)(enum bt_hid_host_state state);
 /* Called immediately when HID interrupt L2CAP channel opens —
  * equivalent to DS5Dongle's L2CAP_EVENT_CHANNEL_OPENED handler.
  * Use this to send the initial 0x32 primer as early as possible. */
-typedef void (*bt_hid_primer_cb_t)(void);
 
 struct bt_hid_host_config {
     bt_hid_input_cb_t  input_cb;
     bt_hid_state_cb_t  state_cb;
-    bt_hid_primer_cb_t primer_cb;
     uint16_t           target_vid;
     uint16_t           target_pid;
 };
