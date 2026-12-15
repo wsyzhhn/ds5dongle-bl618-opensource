@@ -56,7 +56,7 @@ static QueueHandle_t input_queue;
 static QueueHandle_t output_queue;
 static volatile bool ds5_connected = false;
 static volatile bool ds4_primer_pending = false;
-static uint64_t ds4_primer_retry_us = 0;
+static volatile uint32_t ds4_primer_retry_ms = 0;
 static uint8_t ds4_out_hdr2 = DS4_OUT_HDR2_DEFAULT;
 static volatile bool ever_connected = false;
 static volatile bool battery_low = false;
@@ -451,7 +451,7 @@ static void on_hid_state(enum bt_hid_host_state state)
 
     case BT_HID_STATE_HANDSHAKE: {
         ds4_primer_pending = false;
-        ds4_primer_retry_us = 0;
+        ds4_primer_retry_ms = 0;
         connecting_start_tick = 0;
         /* Controller family is not confirmed yet: do not send DS5 output
          * reports or activate the DS5 audio path during probing. */
@@ -471,7 +471,7 @@ static void on_hid_state(enum bt_hid_host_state state)
         ds5_connected = false;
         usb_fwd_count = 0;
         ds4_primer_pending = true;
-        ds4_primer_retry_us = 0;
+        ds4_primer_retry_ms = 0;
         LOG_INF("[MAIN] State: DS4_READY (identified; DS4 USB persona pending)\\n");
         break;
 
@@ -1145,12 +1145,17 @@ static void usb_task(void *arg)
         /* Retry the DS4 primer from task context if the BT TX queue was full
          * during the state transition. The DS4_READY gate is already active. */
         if (ds4_primer_pending) {
-            uint64_t now = bflb_mtimer_get_time_us();
-            if (ds4_primer_retry_us == 0 ||
-                now - ds4_primer_retry_us >= 100000ULL) {
-                ds4_primer_retry_us = now;
-                if (send_ds4_primer())
-                    ds4_primer_pending = false;
+            if (bt_hid_host_get_state() != BT_HID_STATE_DS4_READY) {
+                ds4_primer_pending = false;
+            } else {
+                uint32_t now_ms =
+                    (uint32_t)(bflb_mtimer_get_time_us() / 1000ULL);
+                if (ds4_primer_retry_ms == 0 ||
+                    (uint32_t)(now_ms - ds4_primer_retry_ms) >= 100u) {
+                    ds4_primer_retry_ms = now_ms;
+                    if (send_ds4_primer())
+                        ds4_primer_pending = false;
+                }
             }
         }
 
