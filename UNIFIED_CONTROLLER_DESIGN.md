@@ -495,3 +495,6 @@ The selected persona is now read through a volatile state field because USB clas
 The DS4 path now has a dedicated output helper using ds4_build_output(): it constructs the 78-byte BT 0x11 report and DS4 output CRC, with a separate DS4 output-header byte. On transition to DS4_READY, main sends the original DS4-style gold lightbar and default headset/speaker volume primer once. bt_hid_host_send_output() accepts DS4_READY for this already-identified DS4 output path, while DS5 input/output processing remains gated to CONNECTED. The interrupt TX FIFO now classifies DS4 0x11 and DS5 0x31 reports explicitly rather than treating any 78-byte packet as DS5 game output.
 
 This is only the BT output bootstrap. Normal USB-originated DS4 rumble/LED/volume forwarding, DS4 input-to-USB forwarding, and DS4 audio task routing remain unimplemented. DS4_READY still does not enumerate a DS4 USB persona.
+
+
+The DS4 primer is queued from usb_task rather than sent in the Bluetooth state callback. The helper returns the actual TX enqueue result; if the FIFO is full, usb_task retries after 100 ms while the state remains DS4_READY. The retry clock is a 32-bit millisecond tick to avoid a torn 64-bit cross-context timestamp, and the DS4 output header is reset to its default value on each new handshake.
