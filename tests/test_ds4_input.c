@@ -52,6 +52,36 @@ static void test_audio_variant_accepts_touch_count_boundary(void)
     assert(d.has_state);
 }
 
+static void test_every_truncated_prefix_is_rejected(void)
+{
+    uint8_t r[DS4_BT_INPUT_HEADER_SIZE + DS4_BT_INPUT_PAYLOAD_SIZE];
+    ds4_input_decoded_t d;
+
+    make_report(r, DS4_BT_INPUT_REPORT_ID, 0);
+    for (uint16_t len = 0; len < sizeof(r); len++) {
+        memset(&d, 0xA5, sizeof(d));
+        assert(ds4_input_decode(r, len, &d) == DS4_INPUT_PARSE_SHORT);
+    }
+
+    /* The first complete state report is accepted at the exact boundary. */
+    assert(ds4_input_decode(r, sizeof(r), &d) == DS4_INPUT_PARSE_OK);
+    assert(d.has_state);
+}
+
+static void test_invalid_report_id_clears_decoded_result(void)
+{
+    uint8_t r[DS4_BT_INPUT_HEADER_SIZE + DS4_BT_INPUT_PAYLOAD_SIZE];
+    ds4_input_decoded_t d;
+
+    make_report(r, 0x1A, 0);
+    memset(&d, 0xA5, sizeof(d));
+    assert(ds4_input_decode(r, sizeof(r), &d) ==
+           DS4_INPUT_PARSE_BAD_REPORT_ID);
+    assert(d.report_id == 0);
+    assert(!d.has_state);
+    assert(!d.has_mic_audio);
+}
+
 static void test_bad_id_and_short_reports(void)
 {
     uint8_t r[DS4_BT_INPUT_HEADER_SIZE + DS4_BT_INPUT_PAYLOAD_SIZE];
@@ -73,6 +103,8 @@ int main(void)
     test_audio_variants_keep_audio_even_if_state_is_invalid();
     test_audio_variant_accepts_touch_count_boundary();
     test_bad_id_and_short_reports();
+    test_every_truncated_prefix_is_rejected();
+    test_invalid_report_id_clears_decoded_result();
     puts("DS4 input decode tests passed");
     return 0;
 }
