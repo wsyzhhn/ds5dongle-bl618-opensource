@@ -7,6 +7,8 @@
 
 #include "bt_hid_host.h"
 #include "ds5_protocol.h"
+#include "ds4_protocol.h"
+#include "ds4_output.h"
 #include "usb_gamepad.h"
 #include "ds5_usb_audio.h"
 #include "audio.h"
@@ -53,6 +55,8 @@
 static QueueHandle_t input_queue;
 static QueueHandle_t output_queue;
 static volatile bool ds5_connected = false;
+static volatile bool ds4_primer_sent = false;
+static uint8_t ds4_out_hdr2 = DS4_OUT_HDR2_DEFAULT;
 static volatile bool ever_connected = false;
 static volatile bool battery_low = false;
 static volatile bool bt_init_done = false;
@@ -85,6 +89,45 @@ static uint32_t usb_fwd_count = 0;
 
 static volatile uint64_t out_isr_ts_us = 0;   /* timestamp set in USB ISR */
 static volatile uint32_t out_drop_count = 0;   /* queue-full drops */
+
+/* DS4 output reports are a distinct 0x11/CRC format. Keep this path
+ * separate from the DS5 0x31 SetStateData encoder. */
+void ds4_send_output_payload(const uint8_t *payload, uint16_t len)
+{
+    uint8_t packet[DS4_BT_OUTPUT_REPORT_SIZE];
+    if (!payload)
+        return;
+    ds4_build_output(packet, payload, len, ds4_out_hdr2);
+    (void)bt_hid_host_send_output(packet, sizeof(packet));
+}
+
+uint8_t ds4_get_output_hdr2(void)
+{
+    return ds4_out_hdr2;
+}
+
+void ds4_set_output_hdr2(uint8_t value)
+{
+    ds4_out_hdr2 = value;
+}
+
+static void send_ds4_primer(void)
+{
+    uint8_t payload[DS4_BT_OUTPUT_PAYLOAD_SIZE] = {0};
+
+    /* Match the original DS4 dongle's initial gold lightbar. */
+    payload[0] = 0x02;
+    payload[5] = 0xFF;
+    payload[6] = 0xD7;
+    ds4_send_output_payload(payload, sizeof(payload));
+
+    memset(payload, 0, sizeof(payload));
+    payload[0] = 0xB0; /* headphone L/R and speaker volume */
+    payload[18] = 0x50;
+    payload[19] = 0x50;
+    payload[21] = 0x50;
+    ds4_send_output_payload(payload, sizeof(payload));
+}
 
 /* Apply dongle config overlays directly onto a raw SetStateData frame
  * (pass-through mode — no flag accumulation, matches DS5Dongle behavior). */
@@ -405,6 +448,7 @@ static void on_hid_state(enum bt_hid_host_state state)
         break;
 
     case BT_HID_STATE_HANDSHAKE: {
+        ds4_primer_sent = false;
         connecting_start_tick = 0;
         /* Controller family is not confirmed yet: do not send DS5 output
          * reports or activate the DS5 audio path during probing. */
@@ -423,6 +467,10 @@ static void on_hid_state(enum bt_hid_host_state state)
         handshake_start_us = 0;
         ds5_connected = false;
         usb_fwd_count = 0;
+        if (!ds4_primer_sent) {
+            send_ds4_primer();
+            ds4_primer_sent = true;
+        }
         LOG_INF("[MAIN] State: DS4_READY (identified; DS4 USB persona pending)\\n");
         break;
 
