@@ -711,22 +711,23 @@ static void l2cap_intr_connected(struct bt_l2cap_chan *chan)
 
     set_state(BT_HID_STATE_HANDSHAKE);
 
-    /* Request feature reports in the same order as DS5Dongle:
-     * 0x09 (pairing/firmware), 0x20 (firmware info), 0x22 (additional),
-     * 0x05 (calibration), then 0x70 to probe for DualSense Edge.
-     * Paced: send one at a time, next sent in l2cap_ctrl_recv on response. */
-    static const uint8_t handshake_ids[] = {
-        DS5_FEATURE_REPORT_PAIRING, DS5_FEATURE_REPORT_FIRMWARE,
-        0x22, DS5_FEATURE_REPORT_CALIBRATION, 0x70
-    };
+    /*
+     * Start the controller-neutral probe manager. It selects the next
+     * Feature Report ID and advances only after a correlated, validated
+     * response. DS4 fallback and DS5 Edge probing are handled by the same
+     * state machine; no fixed DS5-only request array remains here.
+     */
     feature_txn_init(&handshake_txn);
-    hid_ctx.handshake_ids   = handshake_ids;
-    hid_ctx.handshake_count = sizeof(handshake_ids);
-    hid_ctx.handshake_next  = 0;
+    controller_manager_reset(&controller_manager);
     hid_ctx.handshake_send_failed = false;
-    hid_ctx.check_dse       = true;
+    hid_ctx.check_dse = true;
 
-    handshake_send_next();
+    uint8_t first_report_id = 0;
+    if (!controller_manager_start(&controller_manager, &first_report_id)) {
+        handshake_abort("could not start controller probe manager");
+        return;
+    }
+    handshake_send_report(first_report_id);
 }
 
 static void l2cap_ctrl_disconnected(struct bt_l2cap_chan *chan)
@@ -736,6 +737,7 @@ static void l2cap_ctrl_disconnected(struct bt_l2cap_chan *chan)
     hid_ctx.ctrl_accepting = false;
     hid_ctx.ctrl_connected = false;
     feature_txn_cancel(&handshake_txn);
+    controller_manager_reset(&controller_manager);
     if (!hid_ctx.intr_connected && hid_ctx.conn) {
         set_state(BT_HID_STATE_DISCONNECTING);
         bt_conn_disconnect(hid_ctx.conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
@@ -1057,8 +1059,8 @@ static void conn_disconnected(struct bt_conn *conn, uint8_t reason)
     hid_ctx.outgoing = false;
     hid_ctx.is_dse = false;
     hid_ctx.check_dse = false;
-    hid_ctx.handshake_next  = 0;
-    hid_ctx.handshake_count = 0;
+
+
     hid_ctx.handshake_send_failed = false;
     hid_ctx.security_pending = false;
     hid_ctx.security_done = false;
@@ -1071,6 +1073,8 @@ static void conn_disconnected(struct bt_conn *conn, uint8_t reason)
     app_tx_fifo_reset();
 
     feature_cache_clear();
+    feature_txn_cancel(&handshake_txn);
+    controller_manager_reset(&controller_manager);
     dse_reset();
     cached_rssi = 1;
 
@@ -1899,8 +1903,8 @@ void bt_hid_host_force_disconnect(void)
     hid_ctx.outgoing = false;
     hid_ctx.is_dse = false;
     hid_ctx.check_dse = false;
-    hid_ctx.handshake_next  = 0;
-    hid_ctx.handshake_count = 0;
+
+
     hid_ctx.handshake_send_failed = false;
     hid_ctx.connect_pending = false;
     hid_ctx.sdp_pending = false;
@@ -2201,12 +2205,14 @@ int bt_hid_host_switch_next(void)
         hid_ctx.security_done = false;
         hid_ctx.sdp_pending = false;
         hid_ctx.connect_pending = false;
-        hid_ctx.handshake_next  = 0;
-        hid_ctx.handshake_count = 0;
+
+
         hid_ctx.handshake_send_failed = false;
 
         app_tx_fifo_reset();
         feature_cache_clear();
+        feature_txn_cancel(&handshake_txn);
+        controller_manager_reset(&controller_manager);
         dse_reset();
         cached_rssi = 1;
 
@@ -2261,8 +2267,8 @@ void bt_hid_host_clear_bonds(void)
     hid_ctx.outgoing = false;
     hid_ctx.is_dse = false;
     hid_ctx.check_dse = false;
-    hid_ctx.handshake_next  = 0;
-    hid_ctx.handshake_count = 0;
+
+
     hid_ctx.handshake_send_failed = false;
     hid_ctx.security_pending = false;
     hid_ctx.security_done = false;
@@ -2374,12 +2380,12 @@ void bt_hid_host_handshake_tick(void)
         if (result == FEATURE_TXN_TIMEOUT_RETRY) {
             LOG_WRN("[HID] Feature report 0x%02x timed out; retrying\n",
                     handshake_txn.requested_report_id);
-            handshake_send_next();
+            handshake_retry_current();
         } else if (result == FEATURE_TXN_TIMEOUT_FAILED) {
             handshake_abort("Feature response timeout retry budget exhausted");
         }
     } else if (hid_ctx.handshake_send_failed) {
-        handshake_send_next();
+        handshake_retry_current();
     }
 }
 
