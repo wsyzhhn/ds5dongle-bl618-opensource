@@ -55,8 +55,8 @@ static void test_ds4_fallback_requires_two_positive_reports(void)
            CONTROLLER_MANAGER_EVENT_NEXT_REQUEST);
     assert(request_id == 0xA3);
     assert(controller_manager_on_data(&m, 0xA3, 49, false, &request_id) ==
-           CONTROLLER_MANAGER_EVENT_READY);
-    assert(m.state == CONTROLLER_MANAGER_READY_DS4);
+           CONTROLLER_MANAGER_EVENT_IDENTIFIED);
+    assert(m.state == CONTROLLER_MANAGER_IDENTIFIED_DS4);
     assert(!m.outstanding);
 }
 
