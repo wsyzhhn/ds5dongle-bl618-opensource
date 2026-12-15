@@ -488,3 +488,10 @@ The runtime DS4 audio pipeline is also not yet present in this branch: the DS4 s
 ### UAC dispatcher blocks late stream opens during teardown — 2026-12-15
 
 The selected persona is now read through a volatile state field because USB class callbacks and lifecycle control run in different execution contexts. Once begin_quiesce() has closed the backend producer gate, the dispatcher also drops any late UAC open callback. This prevents a host SET_INTERFACE/open arriving during the PHY-detach window from reactivating the old persona's stream while the teardown barrier is being polled. Close and readback callbacks remain available. A host test exercises the late-open race.
+
+
+### DS4 Bluetooth output bootstrap is now separated from DS5 output — 2026-12-15
+
+The DS4 path now has a dedicated output helper using ds4_build_output(): it constructs the 78-byte BT 0x11 report and DS4 output CRC, with a separate DS4 output-header byte. On transition to DS4_READY, main sends the original DS4-style gold lightbar and default headset/speaker volume primer once. bt_hid_host_send_output() accepts DS4_READY for this already-identified DS4 output path, while DS5 input/output processing remains gated to CONNECTED. The interrupt TX FIFO now classifies DS4 0x11 and DS5 0x31 reports explicitly rather than treating any 78-byte packet as DS5 game output.
+
+This is only the BT output bootstrap. Normal USB-originated DS4 rumble/LED/volume forwarding, DS4 input-to-USB forwarding, and DS4 audio task routing remain unimplemented. DS4_READY still does not enumerate a DS4 USB persona.
