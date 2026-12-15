@@ -157,3 +157,18 @@ The per-connection detection latch is now implemented and host-tested: it select
 - Confirm the exact first-input behavior for DS5 when the DS5 primer is withheld; if DS5 requires a primer to emit its identifying input report, identify a safe non-persona-specific bootstrap or use a validated feature response.
 - Refactor callbacks so only the confirmed persona receives its primer/output/input/audio callbacks.
 - Implement USB lifecycle only after the above bootstrap is proven; preserve the DS5 path as the regression baseline.
+
+
+### Control-channel correlation audit — classification remains blocked
+
+A focused review of `src/bt_hid_host.c` establishes the following:
+
+- The DS5 host sends GET_REPORT(Feature) PDUs as HIDP `GET_REPORT | FEATURE` followed by the report ID. It currently sends one request at a time.
+- A HIDP `HANDSHAKE` response contains only the transaction status nibble; it does **not** echo the requested report ID. Its meaning can only be associated with the sole outstanding request by strict serialization. It is not an independent controller-family signature.
+- A HIDP `DATA | FEATURE` response does include a report ID. The current implementation caches it, but advances the handshake sequence for any Feature DATA packet rather than requiring the ID to match the outstanding request.
+- The current DS5 sequence is `0x09, 0x20, 0x22, 0x05, 0x70`. Treating an `INVALID_ID` as evidence of ordinary DualSense without proving that the outstanding request was specifically `0x70` is plainly incorrect. Even an `INVALID_ID` associated with `0x70` only means that this report ID was rejected; it does not by itself prove the device is a DS5 rather than a DS4.
+- The DS5 main loop has a 10-second overall handshake watchdog, which disconnects if the state remains HANDSHAKE. There is no per-request response deadline/retry correlation in the control-channel handler.
+
+No runtime change was retained from this investigation: a superficially improved `INVALID_ID` check would still risk classifying a DS4 as a non-Edge DS5 or breaking ordinary DS5 connections. The original `src/bt_hid_host.c` behavior is therefore preserved until positive family evidence is defined.
+
+**Required next step:** validate exact BT Feature Report payload lengths, CRC placement/seed, and stable identifying fields for DS4 reports `0x05/0xA3/0x06` and DS5 reports `0x09/0x20/0x22` against the two reference implementations and protocol documentation. Only a validated positive DS4 or DS5 response may select a family. Then implement a single-outstanding-request state machine with a per-request timeout, response-ID matching for DATA packets, and explicit UNKNOWN handling for rejected or malformed responses. The `0x70` probe may refine an already-confirmed DS5 into Edge/non-Edge; it must not establish the DS5 family by itself.
