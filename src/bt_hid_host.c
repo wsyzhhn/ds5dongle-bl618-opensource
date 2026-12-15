@@ -1614,7 +1614,9 @@ static void conn_connected(struct bt_conn *conn, uint8_t err)
         LOG_ERR("[BT] Connection failed: 0x%02x\n", err);
         if (hid_ctx.conn != NULL && conn != hid_ctx.conn)
             return;
-        hid_ctx.conn = NULL;
+        struct bt_conn *released = app_tx_teardown(conn);
+        if (released)
+            bt_conn_unref(released);
         hid_ctx.outgoing = false;
         bt_br_set_connectable(true);
         bt_br_set_discoverable(true);
@@ -1648,10 +1650,10 @@ static void conn_connected(struct bt_conn *conn, uint8_t err)
         return;
     }
 
-    if (!hid_ctx.conn) {
-        LOG_DBG("[BT] conn_connected: taking ref on conn=%p\n", conn);
+    APP_TX_LOCK();
+    if (!hid_ctx.conn)
         hid_ctx.conn = bt_conn_ref(conn);
-    }
+    APP_TX_UNLOCK();
 
     hid_ctx.fallback_retry = false;
     hid_ctx.connect_pending = false;
@@ -1694,7 +1696,11 @@ static void conn_disconnected(struct bt_conn *conn, uint8_t reason)
            "state=%d fallback_retry=%d\n",
            conn, hid_ctx.conn, reason, hid_ctx.state, hid_ctx.fallback_retry);
 
-    if (conn != hid_ctx.conn) {
+    bool owns_conn;
+    APP_TX_LOCK();
+    owns_conn = (conn == hid_ctx.conn);
+    APP_TX_UNLOCK();
+    if (!owns_conn) {
         LOG_INF("[BT] Old ACL teardown complete (unowned conn, reason 0x%02x, "
                "state=%d)\n", reason, hid_ctx.state);
         /* If a fallback outgoing connect is waiting for ACL teardown, fire it now */
@@ -1711,8 +1717,9 @@ static void conn_disconnected(struct bt_conn *conn, uint8_t reason)
                         reason == 0x16 ? "LOCAL_HOST" : "OTHER";
     LOG_INF("[BT] Disconnected reason=0x%02x (%s)\n", reason, r_str);
 
-    bt_conn_unref(hid_ctx.conn);
-    hid_ctx.conn = NULL;
+    struct bt_conn *released = app_tx_teardown(conn);
+    if (released)
+        bt_conn_unref(released);
 
     hid_ctx.ctrl_connected = false;
     hid_ctx.intr_connected = false;
@@ -1731,8 +1738,6 @@ static void conn_disconnected(struct bt_conn *conn, uint8_t reason)
 
     first_intr_logged  = false;
     first_output_logged = false;
-
-    app_tx_fifo_reset();
 
     feature_cache_clear();
     feature_txn_cancel(&handshake_txn);
@@ -1834,10 +1839,15 @@ static int l2cap_server_reject_blacklisted(struct bt_conn *conn)
 
 static void l2cap_server_ensure_conn(struct bt_conn *conn)
 {
+    bool took_ref = false;
+    APP_TX_LOCK();
     if (!hid_ctx.conn) {
         hid_ctx.conn = bt_conn_ref(conn);
-        set_state(BT_HID_STATE_CONNECTING);
+        took_ref = true;
     }
+    APP_TX_UNLOCK();
+    if (took_ref)
+        set_state(BT_HID_STATE_CONNECTING);
 }
 
 static int l2cap_ctrl_server_accept(struct bt_conn *conn,
@@ -2558,21 +2568,30 @@ int bt_hid_host_connect(const uint8_t *addr)
 
 void bt_hid_host_disconnect(void)
 {
+    struct bt_conn *conn = NULL;
+
+    APP_TX_LOCK();
+    if (hid_ctx.conn)
+        conn = bt_conn_ref(hid_ctx.conn);
+    hid_ctx.ctrl_connected = false;
+    hid_ctx.intr_connected = false;
+    app_tx_fifo_reset_locked();
+    APP_TX_UNLOCK();
+
     LOG_INF("[BT] bt_hid_host_disconnect called (state=%d fallback_retry=%d)\n",
            hid_ctx.state, hid_ctx.fallback_retry);
-    if (hid_ctx.conn) {
+    if (conn) {
         set_state(BT_HID_STATE_DISCONNECTING);
-        bt_conn_disconnect(hid_ctx.conn,
-                           BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+        bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+        bt_conn_unref(conn);
     }
 }
 
 void bt_hid_host_force_disconnect(void)
 {
+    struct bt_conn *conn;
     LOG_WRN("[BT] Force disconnect — HID cleanup, conn=%p\n", hid_ctx.conn);
 
-    hid_ctx.ctrl_connected = false;
-    hid_ctx.intr_connected = false;
     hid_ctx.ctrl_accepting = false;
     hid_ctx.intr_accepting = false;
     hid_ctx.outgoing = false;
@@ -2589,18 +2608,16 @@ void bt_hid_host_force_disconnect(void)
     first_intr_logged  = false;
     first_output_logged = false;
 
-    app_tx_fifo_reset();
-
     feature_cache_clear();
     feature_txn_cancel(&handshake_txn);
     controller_manager_reset(&controller_manager);
     dse_reset();
 
-    if (hid_ctx.conn) {
+    conn = app_tx_teardown(NULL);
+    if (conn) {
         LOG_INF("[BT] Sending HCI Disconnect for ACL cleanup\n");
-        bt_conn_disconnect(hid_ctx.conn, 0x13);
-        bt_conn_unref(hid_ctx.conn);
-        hid_ctx.conn = NULL;
+        bt_conn_disconnect(conn, 0x13);
+        bt_conn_unref(conn);
     }
 
     bt_br_set_connectable(true);
@@ -2626,16 +2643,19 @@ bool bt_hid_host_has_pending_conn(void)
 
 void bt_hid_host_drop_stale_conn(void)
 {
-    if (!hid_ctx.conn)
+    struct bt_conn *conn;
+    APP_TX_LOCK();
+    conn = hid_ctx.conn;
+    APP_TX_UNLOCK();
+    if (!conn)
         return;
 
     LOG_WRN("[BT] conn_disconnected never arrived — force cleanup\n");
 
-    bt_conn_unref(hid_ctx.conn);
-    hid_ctx.conn = NULL;
+    conn = app_tx_teardown(conn);
+    if (conn)
+        bt_conn_unref(conn);
 
-    hid_ctx.ctrl_connected = false;
-    hid_ctx.intr_connected = false;
     hid_ctx.ctrl_accepting = false;
     hid_ctx.intr_accepting = false;
     hid_ctx.outgoing = false;
@@ -2645,8 +2665,6 @@ void bt_hid_host_drop_stale_conn(void)
     hid_ctx.sdp_pending = false;
     hid_ctx.security_pending = false;
     hid_ctx.security_done = false;
-
-    app_tx_fifo_reset();
 
     feature_cache_clear();
 
@@ -2955,15 +2973,25 @@ int bt_hid_host_switch_next(void)
     char addr_str[BT_ADDR_STR_LEN];
     bt_addr_to_str(addr, addr_str, sizeof(addr_str));
 
-    if (hid_ctx.conn) {
-        /* Block further BT sends immediately */
+    struct bt_conn *disconnect_conn = NULL;
+    APP_TX_LOCK();
+    if (hid_ctx.conn)
+        disconnect_conn = bt_conn_ref(hid_ctx.conn);
+    if (disconnect_conn) {
+        /* Block sends and retire the old-session queue atomically. */
         hid_ctx.ctrl_connected = false;
         hid_ctx.intr_connected = false;
+        app_tx_fifo_reset_locked();
+    }
+    APP_TX_UNLOCK();
+
+    if (disconnect_conn) {
         switch_pending = true;
 
         LOG_INF("[BT] Switching: disconnect current → wait ACL teardown → "
                "reconnect [%d/%d] %s\n", active_idx, bonded_count, addr_str);
-        bt_conn_disconnect(hid_ctx.conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+        bt_conn_disconnect(disconnect_conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+        bt_conn_unref(disconnect_conn);
         /* conn_disconnected callback will handle full cleanup and
          * enable connectable only after old ACL is fully torn down. */
     } else {
@@ -3018,24 +3046,23 @@ uint8_t bt_hid_host_get_active_idx(void)
 
 void bt_hid_host_clear_bonds(void)
 {
+    struct bt_conn *conn;
     LOG_INF("[BT] Clearing all bonding info\n");
 
     if (hid_ctx.state == BT_HID_STATE_SCANNING)
         bt_br_discovery_stop();
 
-    /* Disconnect the current controller if connected */
-    if (hid_ctx.conn) {
-        bt_conn_disconnect(hid_ctx.conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
-        bt_conn_unref(hid_ctx.conn);
-        hid_ctx.conn = NULL;
+    /* Detach TX ownership before disconnecting the current controller. */
+    conn = app_tx_teardown(NULL);
+    if (conn) {
+        bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+        bt_conn_unref(conn);
     }
 
     /* Clear the blacklist too — we want the controller to reconnect freely
      * after a manual bond clear. The security watchdog handles stale keys. */
     blacklist_count = 0;
 
-    hid_ctx.ctrl_connected = false;
-    hid_ctx.intr_connected = false;
     hid_ctx.ctrl_accepting = false;
     hid_ctx.intr_accepting = false;
     hid_ctx.outgoing = false;
