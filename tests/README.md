@@ -30,7 +30,7 @@ of malformed or unknown reports. This classifier does not infer a controller
 from HID handshake errors and does not distinguish DualSense Edge; Edge must be
 confirmed independently by validating Feature Report 0x70.
 
-The feature transaction tests cover single-outstanding-request semantics,
+The Feature Report validation tests cover the incoming DATA|FEATURE CRC32 rule\n(seed 0xA3, Report ID included, trailing little-endian CRC), exact DS4/DS5\nreport lengths, generic CRC validation when a report length is not yet known,\nand malformed ID/length/CRC rejection.\n\nThe feature transaction tests cover single-outstanding-request semantics,
 report-ID matching, report-specific HIDP HANDSHAKE status handling (INVALID_ID
 is tolerated only for the DS5 Edge probe Report ID 0x70), submission/response
 retry budgets, timeout handling, and 32-bit tick wraparound. The tracker is
