@@ -42,6 +42,8 @@ void usb_gamepad_begin_quiesce(void);
 bool usb_gamepad_is_quiesced(void);
 
 int usb_gamepad_send_raw_input(const uint8_t *payload);
+/* Submit a complete 64-byte DS4 USB input report (including report ID). */
+int usb_gamepad_send_ds4_input_report(const uint8_t *report);
 bool usb_gamepad_is_ready(void);
 int  usb_gamepad_send_kbd_report(const uint8_t *report, uint8_t len);
 int  usb_gamepad_send_consumer_report(uint16_t usage);
