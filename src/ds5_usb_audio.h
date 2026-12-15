@@ -62,8 +62,9 @@ bool usb_audio_read(int16_t *out);
  */
 void usb_audio_stop(void);
 
-/* Stop new ISO submissions and expose whether submitted DMA transfers have
- * actually retired through their endpoint callbacks. */
+/* Task-context only: close the UAC stream-open gate, stop new ISO submissions,
+ * and expose whether submitted DMA transfers have retired through callbacks.
+ * usb_audio_register() reopens the gate for the next initialized persona. */
 void usb_audio_quiesce(void);
 bool usb_audio_is_quiesced(void);
 
