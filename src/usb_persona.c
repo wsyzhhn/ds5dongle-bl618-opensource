@@ -71,9 +71,6 @@ usb_persona_step_t usb_persona_next_step(usb_persona_manager_t *manager)
     case USB_PERSONA_PHASE_INIT:
         step = USB_PERSONA_STEP_USBD_INIT;
         break;
-    case USB_PERSONA_PHASE_CONNECT:
-        step = USB_PERSONA_STEP_PHY_CONNECT;
-        break;
     default:
         return USB_PERSONA_STEP_NONE;
     }
@@ -120,9 +117,6 @@ bool usb_persona_complete_step(usb_persona_manager_t *manager,
     case USB_PERSONA_PHASE_INIT:
         expected = USB_PERSONA_STEP_USBD_INIT;
         break;
-    case USB_PERSONA_PHASE_CONNECT:
-        expected = USB_PERSONA_STEP_PHY_CONNECT;
-        break;
     default:
         return false;
     }
@@ -161,9 +155,7 @@ bool usb_persona_complete_step(usb_persona_manager_t *manager,
         manager->phase = USB_PERSONA_PHASE_INIT;
         break;
     case USB_PERSONA_PHASE_INIT:
-        manager->phase = USB_PERSONA_PHASE_CONNECT;
-        break;
-    case USB_PERSONA_PHASE_CONNECT:
+        /* BL616/BL618 usb_dc_init() clears PHY UNPLUG before returning. */
         manager->phase = USB_PERSONA_PHASE_WAIT_CONFIGURED;
         break;
     default:
