@@ -452,6 +452,7 @@ static void on_hid_state(enum bt_hid_host_state state)
     case BT_HID_STATE_HANDSHAKE: {
         ds4_primer_pending = false;
         ds4_primer_retry_ms = 0;
+        ds4_out_hdr2 = DS4_OUT_HDR2_DEFAULT;
         connecting_start_tick = 0;
         /* Controller family is not confirmed yet: do not send DS5 output
          * reports or activate the DS5 audio path during probing. */
