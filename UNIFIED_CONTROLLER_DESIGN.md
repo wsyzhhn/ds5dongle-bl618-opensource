@@ -1,6 +1,6 @@
 # DS4 + DS5 Unified Firmware — Integration Notes
 
-Status: **Integration scaffolding in progress. DS4 protocol-only module, conservative input-report classifier, tested single-request Feature transaction, and incoming Feature CRC validator are present. Transaction correlation and known DS5 Feature length/CRC checks are wired into the DS5 handshake; DS5 primer/input are gated until CONNECTED. DS4 family probing/routing, USB persona switching, DS4 audio integration, and firmware build are not complete.**
+Status: **Integration scaffolding in progress. DS4 protocol-only module, conservative input-report classifier, tested Feature transaction primitive, incoming Feature CRC validator, and a host-tested DS4/DS5/Edge probe manager are present. Transaction correlation and known DS5 Feature length/CRC checks are wired into the live DS5 handshake; DS5 primer/input are gated until CONNECTED. The new probe manager is not yet wired into live Bluetooth callbacks. DS4 input/output routing, USB persona switching, DS4 audio integration, and firmware build are not complete.**
 
 Working branch: `feature/ds4-ds5-unified`  
 Base: DS5 `master` at `f7e36e1fb13151a7e9d376fe2f74f29cca104185`
@@ -284,3 +284,16 @@ Reference: [Linux kernel hid-playstation.c](https://github.com/torvalds/linux/bl
 **Verification boundary:** GitHub Actions run `49455157004` passed all four host test groups. It does not compile the live BL616/BL618 application against the Bouffalo SDK, and no controller hardware has been tested. DS4 runtime probing is still not implemented.
 
 **DS4 probe implication:** the DS4 `0x05` calibration response is CRC-protected and has a confirmed 41-byte total size. The DS4 `0xA3` firmware-info response is 49 bytes but is explicitly *not* CRC-protected in the Linux driver. Therefore the future DS4 family probe must validate `0xA3` by exact length and conservative field sanity checks, not by applying the generic `0xA3` Feature CRC validator. The local DS4 project's `0x53` constant describes its outgoing SET_REPORT(Feature) checksum, not the incoming `0xA3` firmware-info report.
+
+
+### Controller probe manager — host-tested scaffold (2026-12-15)
+
+Added `src/controller_manager.c/.h` as a pure state machine. It is compiled into the application and exercised by a dedicated host CI test, but it is **not connected to the live Bluetooth host yet**.
+
+- DS5 path: `0x09` (20 bytes + incoming Feature CRC) -> `0x20` (64 bytes + CRC) -> `0x22` (minimum-size + CRC; exact size still unconfirmed) -> `0x05` (41 bytes + CRC) -> `0x70` (minimum-size + CRC, or a correlated `INVALID_ID` to identify non-Edge DS5).
+- DS4 fallback: only a correlated `INVALID_ID` for the initial DS5 `0x09` request opens the DS4 candidate path. The manager then requires `0x05` (exactly 41 bytes + CRC) and `0xA3` (exactly 49 bytes, no CRC) before it emits `IDENTIFIED_DS4`. The `0x09` rejection alone is never treated as DS4 identity.
+- DS4 `0xA3` is deliberately not passed through the generic Feature CRC validator. Linux documents this report as lacking CRC support; the known version fields are at offsets 35 and 41, but no nonzero/range assumptions are currently imposed.
+- The DS4 reference application also requests `0x06` after `0xA3`. Its exact BT response length/CRC semantics have not yet been independently established. Therefore the manager's DS4 result is **family identification**, not permission to expose the DS4 USB persona or mark DS4 initialization complete. The live DS4 path must still validate/complete its required initialization (including the `0x06` transaction if retained) before CONNECTED/persona exposure.
+- The manager accepts only the expected Report ID for the outstanding step. It is deliberately separate from `feature_transaction`; the live integration must compose the two so request deadlines/retries and manager transitions cannot diverge.
+
+Host CI run [49455665669](https://github.com/wsyzhhn/ds5dongle-bl618-opensource/actions/runs/49455665669) passed the manager test and all existing host test groups. This is not a firmware build and does not validate a physical DS4, DS5, or Edge controller.
