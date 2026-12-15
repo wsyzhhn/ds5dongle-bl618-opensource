@@ -45,6 +45,7 @@ typedef struct {
     usb_persona_phase_t phase;
     bool submissions_allowed;
     bool step_in_flight;
+    bool quiesce_confirmed;
 } usb_persona_manager_t;
 
 void usb_persona_init(usb_persona_manager_t *manager,
@@ -60,6 +61,10 @@ usb_persona_step_t usb_persona_next_step(usb_persona_manager_t *manager);
 /* Complete the operation returned by next_step. Any failure fails closed. */
 bool usb_persona_complete_step(usb_persona_manager_t *manager,
                                usb_persona_step_t step, bool success);
+
+/* STOP_SUBMISSIONS is not complete until the runtime confirms that every
+ * tracked HID/audio transfer has retired. Call only while that step is in flight. */
+bool usb_persona_notify_quiesced(usb_persona_manager_t *manager);
 
 /* Host bus events advance the two asynchronous wait phases. */
 bool usb_persona_notify_detached(usb_persona_manager_t *manager);
