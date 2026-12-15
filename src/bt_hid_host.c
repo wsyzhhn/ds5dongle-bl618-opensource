@@ -1409,7 +1409,8 @@ static void l2cap_intr_disconnected(struct bt_l2cap_chan *chan)
     hid_ctx.intr_accepting = false;
     APP_TX_LOCK();
     hid_ctx.intr_connected = false;
-    intr_gen_bump();
+    /* Retire queued/in-flight reports from the channel that just closed. */
+    app_tx_fifo_reset_locked();
     APP_TX_UNLOCK();
     if (!hid_ctx.ctrl_connected && hid_ctx.conn) {
         set_state(BT_HID_STATE_DISCONNECTING);
@@ -1721,8 +1722,6 @@ static void conn_disconnected(struct bt_conn *conn, uint8_t reason)
     if (released)
         bt_conn_unref(released);
 
-    hid_ctx.ctrl_connected = false;
-    hid_ctx.intr_connected = false;
     hid_ctx.ctrl_accepting = false;
     hid_ctx.intr_accepting = false;
     hid_ctx.outgoing = false;
@@ -2591,6 +2590,7 @@ void bt_hid_host_force_disconnect(void)
 {
     struct bt_conn *conn;
     LOG_WRN("[BT] Force disconnect — HID cleanup, conn=%p\n", hid_ctx.conn);
+    conn = app_tx_teardown(NULL);
 
     hid_ctx.ctrl_accepting = false;
     hid_ctx.intr_accepting = false;
@@ -2613,7 +2613,6 @@ void bt_hid_host_force_disconnect(void)
     controller_manager_reset(&controller_manager);
     dse_reset();
 
-    conn = app_tx_teardown(NULL);
     if (conn) {
         LOG_INF("[BT] Sending HCI Disconnect for ACL cleanup\n");
         bt_conn_disconnect(conn, 0x13);
@@ -2638,7 +2637,11 @@ void bt_hid_host_force_disconnect(void)
 
 bool bt_hid_host_has_pending_conn(void)
 {
-    return hid_ctx.conn != NULL;
+    bool pending;
+    APP_TX_LOCK();
+    pending = (hid_ctx.conn != NULL);
+    APP_TX_UNLOCK();
+    return pending;
 }
 
 void bt_hid_host_drop_stale_conn(void)
