@@ -1,5 +1,6 @@
 #include "bt_hid_host.h"
 #include "ds5_protocol.h"
+#include "ds4_protocol.h"
 #include "dse.h"
 #include "feature_transaction.h"
 #include "feature_report_validate.h"
@@ -2027,15 +2028,14 @@ int bt_hid_host_send_output(const uint8_t *data, uint16_t len)
         !hid_ctx.intr_connected || !hid_ctx.conn || !data || len == 0)
         return -1;
 
-    /* Route by report type:
-     *   0x31 game output (78 B)  → 10-deep FIFO with CAN_SEND_NOW flow control
-     *   0x32 init (142 B)        → direct send (large, infrequent, bypasses FIFO)
-     *   0x39 audio (547 B)       → direct send (too large for FIFO slot, high rate)
-     *
-     * This matches DS5Dongle which routes only game output through send_fifo;
-     * audio haptics and init go via separate direct l2cap_send calls. */
+    /* Route only complete game-output reports through the 10-deep FIFO:
+     *   DS4 0x11 (78 B) / DS5 0x31 (78 B)
+     *   DS5 init (142 B) and audio (547 B) remain on the direct path. */
     bool is_game_output = (len <= APP_TX_DATA_SZ - 1) &&
-                          (len == DS5_BT_OUTPUT_REPORT_SIZE || data[0] == DS5_BT_OUTPUT_REPORT_ID);
+        ((data[0] == DS4_BT_OUTPUT_REPORT_ID &&
+          len == DS4_BT_OUTPUT_REPORT_SIZE) ||
+         (data[0] == DS5_BT_OUTPUT_REPORT_ID &&
+          len == DS5_BT_OUTPUT_REPORT_SIZE));
 
     if (!is_game_output) {
         /* Direct path: allocate and send immediately */
