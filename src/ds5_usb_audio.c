@@ -220,6 +220,7 @@ static volatile uint32_t mic_ring_wr = 0;
 static volatile uint32_t mic_ring_rd = 0;
 static volatile bool     mic_active = false;
 static volatile bool     audio_quiescing = false;
+static volatile bool     pcm_reader_active = false;
 
 static uint8_t USB_NOCACHE_RAM_SECTION iso_mic_tx_buf[USB_AUDIO_MIC_MPS];
 
@@ -505,7 +506,8 @@ bool usb_audio_is_quiesced(void)
 {
     uintptr_t key = bflb_irq_save();
     bool drained = audio_quiescing && !stream_active && !mic_active &&
-                   !audio_out_read_pending && !mic_in_write_pending;
+                   !audio_out_read_pending && !mic_in_write_pending &&
+                   !pcm_reader_active;
     bflb_irq_restore(key);
     return drained;
 }
@@ -527,14 +529,24 @@ void usb_audio_stop(void)
 bool usb_audio_read(int16_t *out)
 {
     uintptr_t key = bflb_irq_save();
-    if (!pcm_ready || audio_quiescing) {
+    if (!pcm_ready || audio_quiescing || pcm_reader_active) {
         bflb_irq_restore(key);
         return false;
     }
 
     pcm_read_idx = pcm_write_idx ^ 1;
-    memcpy(out, pcm_buf[pcm_read_idx], PCM_BUF_BYTES);
+    uint8_t read_idx = pcm_read_idx;
+    pcm_reader_active = true;
     pcm_ready = false;
+    bflb_irq_restore(key);
+
+    /* Do not hold interrupts off for the full PCM copy. The reader flag keeps
+     * persona teardown from resetting/re-registering the audio session until
+     * this task-owned buffer read has retired. */
+    memcpy(out, pcm_buf[read_idx], PCM_BUF_BYTES);
+
+    key = bflb_irq_save();
+    pcm_reader_active = false;
     bflb_irq_restore(key);
     return true;
 }
