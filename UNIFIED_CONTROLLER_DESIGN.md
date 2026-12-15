@@ -507,3 +507,11 @@ The DS4 primer is queued from usb_task rather than sent in the Bluetooth state c
 - Added host tests for clean settlement, repeated late completions, timeout non-settlement, one-shot timeout accounting, clear, and null handling. CI compiles with `-std=c11 -Wall -Wextra -Werror`.
 - **Not yet ported into the SDK driver.** The production integration still requires IRQ-masked serialization between cancel and submit, a hardware START/completion-bit poll for idle-bus settlement, ISR suppression of stale callbacks, and API declarations in CherryUSB. This policy module alone does not make endpoint cancellation available to firmware.
 - The `sqlCRT/bouffalo_sdk` repository was readable but the GitHub integration rejected branch creation with HTTP 403 (no write permission). No SDK files were changed. The next SDK step must be applied in a writable fork/branch; do not work around this by replacing the SDK wholesale or claiming the runtime barrier is complete.
+
+
+## DS4 Bluetooth input decoder isolated — 2026-12-15
+
+- Added `src/ds4_input.c/.h` as a pure decoder for the DS4 interrupt input packet after the A1 transport byte is stripped.
+- It accepts report IDs `0x11..0x19`, enforces the 66-byte minimum (3-byte report header + 63-byte state block), exposes mic-audio presence for `0x12..0x19`, and applies the reference touch-count sanity check only to those audio-bearing variants.
+- Important behavior preserved: an invalid state block in an audio-bearing report suppresses state forwarding but does not suppress the mic-audio indication.
+- Added host tests for plain state, all audio-bearing IDs, touch-count boundary, invalid IDs, short packets, and null arguments. The decoder is not yet wired into the live USB path; DS4 USB persona/input forwarding remains gated until descriptor and runtime lifecycle integration are complete.
