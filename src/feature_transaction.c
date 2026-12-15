@@ -71,14 +71,25 @@ feature_txn_result_t feature_txn_on_data(feature_transaction_t *txn,
     return FEATURE_TXN_DATA_MATCH;
 }
 
-feature_txn_result_t feature_txn_on_handshake(feature_transaction_t *txn)
+feature_txn_result_t feature_txn_on_handshake(feature_transaction_t *txn,
+                                              uint8_t status,
+                                              uint8_t tolerated_status,
+                                              uint8_t tolerated_report_id)
 {
     if (!txn || !txn->pending || !txn->awaiting_response)
         return FEATURE_TXN_UNEXPECTED;
 
     txn->pending = false;
     txn->awaiting_response = false;
-    return FEATURE_TXN_HANDSHAKE;
+
+    if (status == tolerated_status &&
+        txn->requested_report_id == tolerated_report_id)
+        return FEATURE_TXN_HANDSHAKE_TOLERATED;
+
+    if (status == tolerated_status)
+        return FEATURE_TXN_HANDSHAKE_REJECTED;
+
+    return FEATURE_TXN_HANDSHAKE_REJECTED;
 }
 
 feature_txn_result_t feature_txn_poll(feature_transaction_t *txn,
