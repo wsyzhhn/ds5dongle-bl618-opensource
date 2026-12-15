@@ -39,3 +39,11 @@ DS4 input/output routing are not yet implemented.
 
 These host tests do not validate Bluetooth transport, USB enumeration, audio,
 or hardware timing.
+
+
+The DS4 USB configuration builder test checks the assembled stock DS4 v2
+composite configuration tree: 184-byte UAC descriptor block, gamepad interface
+3, 507-byte HID report descriptor declaration, endpoint 0x84, total length,
+and invalid-capacity handling. The builder is a pure descriptor-construction
+module; it is not yet wired into usb_gamepad_register(), and does not enable
+the DS4 persona or implement its UAC runtime.
