@@ -445,3 +445,15 @@ The backend contract now includes optional GET_CUR readback hooks for volume and
 - Missing getters return deterministic defaults (0 dB / unmuted) while no backend is selected or when a backend does not implement the optional hook.
 - Host tests verify that selected-persona readback is isolated and that NONE does not leak stale values.
 - This change adds dispatcher API only. CherryUSB's class-level GET_CUR callback wiring and the DS4 backend implementation are still pending; DS5 behavior remains unchanged.
+
+
+### CherryUSB Feature Unit GET_CUR callbacks now use the persona dispatcher — 2026-12-15
+
+The existing global CherryUSB callbacks now expose the dispatcher's volume/mute readback hooks. The DS5 backend implements them without changing its audio transport:
+
+- Speaker/headphone volume is read from the current state-manager values and converted back to the UAC dB range using the inverse of the existing SET_CUR mapping.
+- DS5 microphone volume/mute remains functionally ignored by the Bluetooth capture path, but the accepted host values are retained for GET_CUR readback.
+- Speaker mute is read from the current DualSense audio-mute bits.
+- This preserves the DS4 adapter's requirement that host SET_CUR/GET_CUR round trips reflect the accepted value, and avoids a DS5 regression when the new global GET callbacks are enabled.
+
+The UAC dispatcher host test covers persona-specific GET routing. A full firmware build is still required to confirm the pinned SDK's exact callback linkage and target compiler behavior.
