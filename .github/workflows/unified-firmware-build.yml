@@ -1,4 +1,5 @@
 name: Unified firmware build (BL616)
+# Keep this job on the known LCTech BL616 target; BL618 board selection is audited separately.
 
 on:
   workflow_dispatch:
