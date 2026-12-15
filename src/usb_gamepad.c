@@ -633,7 +633,7 @@ static USB_NOCACHE_RAM_SECTION uint8_t usb_in_buf[64];
 static USB_NOCACHE_RAM_SECTION uint8_t kbd_buf[USB_KBD_EP_MPS];
 
 static volatile uint8_t pending_payload[DS5_USB_INPUT_PAYLOAD_LEN];
-static volatile bool    pending_active = false;
+static volatile bool    __atomic_store_n(&pending_active, false, __ATOMIC_RELEASE);
 
 ATTR_TCM_SECTION
 /* Atomically reserve an IN endpoint before checking the quiesce gate a
@@ -658,12 +658,13 @@ static bool usb_hid_submit_begin(volatile bool *busy)
 
 static void try_send_pending(void)
 {
-    if (!pending_active || !usb_hid_submit_begin(&ep_in_busy))
+    if (!__atomic_load_n(&pending_active, __ATOMIC_ACQUIRE) ||
+        !usb_hid_submit_begin(&ep_in_busy))
         return;
 
     /* Quiesce may have withdrawn the pending snapshot after the endpoint
      * reservation. In that case release the reservation without submitting. */
-    if (!pending_active ||
+    if (!__atomic_load_n(&pending_active, __ATOMIC_ACQUIRE) ||
         __atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE)) {
         __atomic_store_n(&ep_in_busy, false, __ATOMIC_RELEASE);
         return;
@@ -703,7 +704,7 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
 {
     switch (event) {
     case USBD_EVENT_CONFIGURED:
-        usb_configured = true;
+        __atomic_store_n(&usb_configured, true, __ATOMIC_RELEASE);
         /* Do not turn a bus event into a false transfer-completion witness
          * while persona teardown is waiting for the real endpoint callbacks. */
         if (!__atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE)) {
@@ -716,7 +717,7 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
             hook_configured();
         break;
     case USBD_EVENT_RESET:
-        usb_configured = false;
+        __atomic_store_n(&usb_configured, false, __ATOMIC_RELEASE);
         if (!__atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE)) {
             __atomic_store_n(&ep_in_busy, false, __ATOMIC_RELEASE);
             __atomic_store_n(&kbd_ep_busy, false, __ATOMIC_RELEASE);
@@ -802,7 +803,7 @@ void usb_gamepad_process_deferred(void)
         LOG_INF("[USB] Remap profile %d saved to flash\n", usb_remap_save_profile);
     }
 
-    uint8_t frid = usb_quiescing ? 0 : pending_feature_rid;
+    uint8_t frid = __atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE) ? 0 : pending_feature_rid;
     if (frid != 0) {
         pending_feature_rid = 0;
         bt_hid_host_get_feature(frid);
@@ -810,7 +811,7 @@ void usb_gamepad_process_deferred(void)
     }
 
     set_report_entry_t entry;
-    while (!usb_quiescing && set_report_queue &&
+    while (!__atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE) && set_report_queue &&
            xQueueReceive(set_report_queue, &entry, 0) == pdTRUE) {
         LOG_INF("[USB] Deferred SET_REPORT(0x%02x) → BT, %u bytes%s\n",
                entry.report_id, entry.len, entry.is_dse ? " (DSE)" : "");
@@ -1013,7 +1014,7 @@ int usb_gamepad_send_raw_input(const uint8_t *payload)
     if (__atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE))
         return -1;
 
-    pending_active = true;
+    __atomic_store_n(&pending_active, true, __ATOMIC_RELEASE);
     if (__atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE)) {
         pending_active = false;
         return -1;
@@ -1225,7 +1226,7 @@ void usbd_hid_get_report(uint8_t busid, uint8_t intf, uint8_t report_id,
 {
     (void)busid;
 
-    if (usb_quiescing) {
+    if (__atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE)) {
         *len = 0;
         return;
     }
@@ -1344,7 +1345,7 @@ void usbd_hid_set_report(uint8_t busid, uint8_t intf, uint8_t report_id,
 {
     (void)busid;
 
-    if (usb_quiescing || intf == USB_INTF_KBD) {
+    if (__atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE) || intf == USB_INTF_KBD) {
         return;
     }
 
