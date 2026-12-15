@@ -1,6 +1,7 @@
 #include "board.h"
 #include "bflb_mtimer.h"
 #include "bflb_gpio.h"
+#include "bflb_irq.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "queue.h"
@@ -10,6 +11,7 @@
 #include "ds4_protocol.h"
 #include "ds4_output.h"
 #include "usb_gamepad.h"
+#include "usb_persona.h"
 #include "ds5_usb_audio.h"
 #include "audio.h"
 #include "usb_wake.h"
@@ -72,6 +74,15 @@ static volatile bool conn_led_off = false;
 static volatile uint64_t handshake_start_us;
 static volatile TickType_t connecting_start_tick = 0;
 static volatile bool dse_mode_changed = false;
+static usb_persona_manager_t usb_persona_mgr;
+static volatile uint8_t usb_persona_req_pending = 0;
+static volatile uint8_t usb_persona_req_target = USB_PERSONA_DS5;
+static volatile bool usb_replug_pending = false;
+static bool usb_persona_runtime_ready = false;
+static usb_persona_step_t usb_persona_active_step = USB_PERSONA_STEP_NONE;
+static uint64_t usb_persona_detach_deadline_us = 0;
+static bool should_use_dse(void);
+static void usb_persona_request_async(usb_persona_t target);
 static volatile bool prev_led_disabled = false;
 static volatile bool scan_after_disconnect = false;
 /* Deferred USB soft-disconnect: wait N seconds after BT disconnect before
@@ -372,6 +383,14 @@ static void on_hid_input(const uint8_t *data, uint16_t len)
     }
 }
 
+static void usb_persona_request_async(usb_persona_t target)
+{
+    uintptr_t key = bflb_irq_save();
+    usb_persona_req_target = (uint8_t)target;
+    usb_persona_req_pending = 1;
+    bflb_irq_restore(key);
+}
+
 static void on_hid_state(enum bt_hid_host_state state)
 {
     switch (state) {
@@ -491,6 +510,8 @@ static void on_hid_state(enum bt_hid_host_state state)
         handshake_start_us = 0;
         if (usb_audio_is_active())
             state_mgr_set_spk_active(true);
+        request_usb_persona_async(should_use_dse() ?
+                                  USB_PERSONA_DS5_EDGE : USB_PERSONA_DS5);
 
         if (ever_connected) {
             if (usb_deferred_disc_us) {
@@ -498,8 +519,8 @@ static void on_hid_state(enum bt_hid_host_state state)
                 LOG_INF("[MAIN] Deferred disconnect cancelled — USB stayed connected\n");
                 send_led_primer();
             } else {
-                usb_soft_connect();
-                LOG_INF("[MAIN] USB replug (was disconnected)\n");
+                usb_replug_pending = true;
+                LOG_INF("[MAIN] USB replug queued (was disconnected)\n");
                 stealth_primer_countdown = 5;
             }
         } else if (config_usb_stealth()) {
@@ -507,7 +528,7 @@ static void on_hid_state(enum bt_hid_host_state state)
              * Let Windows send blue init, then override with our primer. */
             stealth_primer_countdown = 5;
             LOG_INF("[MAIN] Stealth: primer pending after 5 USB output frames\n");
-            usb_soft_connect();
+            usb_replug_pending = true;
         } else {
             /* First connection, non-stealth: USB already connected & enumerated.
              * Just send primer directly — game already has its session. */
@@ -567,6 +588,124 @@ static void on_usb_output(const uint8_t *data, uint16_t len)
     }
     out_isr_ts_us = bflb_mtimer_get_time_us();
     xQueueSendToBackFromISR(output_queue, msg, NULL);
+}
+
+static void usb_persona_runtime_poll(void)
+{
+    if (!usb_persona_runtime_ready)
+        return;
+
+    uint8_t requested = USB_PERSONA_NONE;
+    uintptr_t key = bflb_irq_save();
+    if (usb_persona_req_pending) {
+        requested = usb_persona_req_target;
+        usb_persona_req_pending = 0;
+    }
+    bflb_irq_restore(key);
+
+    if (requested != USB_PERSONA_NONE &&
+        !usb_persona_request(&usb_persona_mgr, (usb_persona_t)requested)) {
+        key = bflb_irq_save();
+        if (!usb_persona_req_pending) {
+            usb_persona_req_target = requested;
+            usb_persona_req_pending = 1;
+        }
+        bflb_irq_restore(key);
+    }
+
+    const uint64_t now_us = bflb_mtimer_get_time_us();
+    if (usb_persona_mgr.phase == USB_PERSONA_PHASE_WAIT_DETACH) {
+        if (usb_gamepad_take_detached_event() ||
+            (usb_persona_detach_deadline_us != 0 &&
+             now_us >= usb_persona_detach_deadline_us)) {
+            usb_persona_detach_deadline_us = 0;
+            (void)usb_persona_notify_detached(&usb_persona_mgr);
+        }
+    }
+    if (usb_persona_mgr.phase == USB_PERSONA_PHASE_WAIT_CONFIGURED &&
+        usb_gamepad_is_configured())
+        (void)usb_persona_notify_configured(&usb_persona_mgr);
+
+    if (usb_persona_active_step == USB_PERSONA_STEP_STOP_SUBMISSIONS) {
+        if (usb_gamepad_is_quiesced()) {
+            (void)usb_persona_notify_quiesced(&usb_persona_mgr);
+            (void)usb_persona_complete_step(&usb_persona_mgr,
+                                            usb_persona_active_step, true);
+            usb_persona_active_step = USB_PERSONA_STEP_NONE;
+        }
+        return;
+    }
+    if (usb_persona_active_step != USB_PERSONA_STEP_NONE)
+        return;
+
+    usb_persona_step_t step = usb_persona_next_step(&usb_persona_mgr);
+    if (step == USB_PERSONA_STEP_NONE)
+        return;
+    usb_persona_active_step = step;
+
+    bool ok = true;
+    int ret = 0;
+    switch (step) {
+    case USB_PERSONA_STEP_STOP_SUBMISSIONS:
+        usb_gamepad_begin_quiesce();
+        if (usb_gamepad_is_quiesced()) {
+            (void)usb_persona_notify_quiesced(&usb_persona_mgr);
+            (void)usb_persona_complete_step(&usb_persona_mgr, step, true);
+            usb_persona_active_step = USB_PERSONA_STEP_NONE;
+        }
+        return;
+
+    case USB_PERSONA_STEP_PHY_DISCONNECT:
+        (void)usb_gamepad_take_detached_event();
+        usb_soft_disconnect();
+        usb_persona_detach_deadline_us = now_us + 100000ULL;
+        break;
+
+    case USB_PERSONA_STEP_USBD_DEINIT:
+        ret = usb_gamepad_deinit();
+        ok = (ret == 0);
+        break;
+
+    case USB_PERSONA_STEP_RESET_APP_STATE:
+        usb_gamepad_reset_persona_state();
+        break;
+
+    case USB_PERSONA_STEP_REGISTER_DESCRIPTORS:
+        if (usb_persona_mgr.target == USB_PERSONA_DS4) {
+            LOG_ERR("[USB-PERSONA] DS4 descriptor/audio backend is not registered yet\n");
+            ok = false;
+        } else {
+            usb_gamepad_set_dse_mode(
+                usb_persona_mgr.target == USB_PERSONA_DS5_EDGE);
+            ret = usb_gamepad_register(on_usb_output);
+            ok = (ret == 0);
+        }
+        break;
+
+    case USB_PERSONA_STEP_USBD_INIT:
+        ret = usb_gamepad_start();
+        ok = (ret == 0);
+        if (ok)
+            usb_replug_pending = false;
+        break;
+
+    default:
+        ok = false;
+        break;
+    }
+
+    if (!usb_persona_complete_step(&usb_persona_mgr, step, ok))
+        LOG_ERR("[USB-PERSONA] step %d failed rc=%d phase=%d\n",
+                step, ret, usb_persona_mgr.phase);
+    usb_persona_active_step = USB_PERSONA_STEP_NONE;
+    if (usb_persona_mgr.phase == USB_PERSONA_PHASE_ACTIVE)
+        usb_persona_detach_deadline_us = 0;
+
+    if (usb_replug_pending &&
+        usb_persona_mgr.phase == USB_PERSONA_PHASE_ACTIVE) {
+        usb_soft_connect();
+        usb_replug_pending = false;
+    }
 }
 
 /* ---- FreeRTOS tasks ---- */
@@ -855,9 +994,9 @@ static void bt_task(void *arg)
         if (dse_mode_changed) {
             dse_mode_changed = false;
             config_save();
-            LOG_WRN("[MAIN] Controller type changed, resetting...\n");
-            vTaskDelay(pdMS_TO_TICKS(100));
-            GLB_SW_System_Reset();
+            request_usb_persona_async(should_use_dse() ?
+                                      USB_PERSONA_DS5_EDGE : USB_PERSONA_DS5);
+            LOG_INF("[MAIN] Controller type changed; USB persona switch queued\n");
         }
 
         /* React to disable_led config toggle in real-time */
@@ -1107,9 +1246,18 @@ static void usb_task(void *arg)
     }
     LOG_INF("[USB_TASK] BT init done, starting USB init\n");
 
-    usb_gamepad_set_dse_mode(should_use_dse());
+    usb_persona_t initial_persona = should_use_dse() ?
+                                    USB_PERSONA_DS5_EDGE : USB_PERSONA_DS5;
+    usb_persona_init(&usb_persona_mgr, initial_persona);
+    usb_persona_runtime_ready = true;
+    usb_gamepad_set_dse_mode(initial_persona == USB_PERSONA_DS5_EDGE);
     usb_gamepad_set_polling_rate(config_polling_mode());
-    usb_gamepad_init(on_usb_output);
+    if (usb_gamepad_init(on_usb_output) < 0) {
+        usb_persona_mgr.phase = USB_PERSONA_PHASE_FAILED;
+        usb_persona_mgr.active = USB_PERSONA_NONE;
+        usb_persona_mgr.submissions_allowed = false;
+        LOG_ERR("[USB_TASK] Initial USB persona init failed\n");
+    }
     usb_gamepad_set_suspend_hooks(usb_wake_on_suspend,
                                   usb_wake_on_resume,
                                   usb_wake_on_configured);
@@ -1164,6 +1312,7 @@ static void usb_task(void *arg)
                    (unsigned long)*(volatile uint32_t *)(USB_BASE + 0x0C4));
         }
         usb_gamepad_process_deferred();
+        usb_persona_runtime_poll();
 
         /* Retry the DS4 primer from task context if the BT TX queue was full
          * during the state transition. The DS4_READY gate is already active. */
