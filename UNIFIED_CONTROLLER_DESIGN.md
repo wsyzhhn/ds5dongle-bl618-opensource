@@ -528,3 +528,5 @@ The DS4 primer is queued from usb_task rather than sent in the Bluetooth state c
 
 - Tightened `bt_hid_host_send_output()` at the L2CAP transport boundary: in `DS4_READY`, only DS4 report ID `0x11` is admitted; in DS5/Edge `CONNECTED`, DS4 report ID `0x11` is rejected.
 - This closes a gap where the state gate admitted both DS4 and DS5 output formats during `DS4_READY`, despite the caller comments claiming only DS4 output was allowed. The USB task now has a DS4-specific `0x05` → DS4 BT `0x11` path, while DS5 SetStateData remains separate.
+
+- The DS4-ready transport gate also requires the complete 78-byte DS4 BT output frame; malformed or truncated `0x11` packets are rejected rather than sent through the direct path.
