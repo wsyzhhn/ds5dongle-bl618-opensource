@@ -133,15 +133,6 @@ controller_manager_event_t controller_manager_on_data(
         manager->state = CONTROLLER_MANAGER_READY_DS4;
         return CONTROLLER_MANAGER_EVENT_READY;
 
-    case CONTROLLER_MANAGER_PROBE_DS4_PERUNIT:
-        /* Captured DS4 BT 0x06 report: 48 data bytes + 4-byte CRC,
-         * plus Report ID = 53 bytes total. */
-        if (report_len != DS4_PERUNIT_REPORT_LEN || !crc_valid)
-            return fail(manager);
-        manager->outstanding = false;
-        manager->state = CONTROLLER_MANAGER_READY_DS4;
-        return CONTROLLER_MANAGER_EVENT_READY;
-
     default:
         return CONTROLLER_MANAGER_EVENT_UNEXPECTED;
     }
