@@ -610,7 +610,6 @@ static void l2cap_intr_connected(struct bt_l2cap_chan *chan)
 
 
     /* DS5-specific output is deferred until the DS5 handshake completes. */
-
     /* Successful L2CAP HID open removes this MAC from the blacklist,
      * treating it as an explicit user re-pair (PS+Share mode). */
     if (hid_ctx.conn) {
