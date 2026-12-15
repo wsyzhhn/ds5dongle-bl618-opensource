@@ -14,6 +14,8 @@ typedef struct {
     void (*close)(uint8_t, uint8_t);
     void (*set_volume)(uint8_t, uint8_t, uint8_t, int);
     void (*set_mute)(uint8_t, uint8_t, uint8_t, bool);
+    int (*get_volume)(uint8_t, uint8_t, uint8_t);
+    bool (*get_mute)(uint8_t, uint8_t, uint8_t);
     uint32_t (*get_sampling_freq)(uint8_t, uint8_t);
     void (*quiesce)(void);
     bool (*is_quiesced)(void);
@@ -28,5 +30,7 @@ void usb_uac_dispatch_open(uint8_t busid, uint8_t intf);
 void usb_uac_dispatch_close(uint8_t busid, uint8_t intf);
 void usb_uac_dispatch_set_volume(uint8_t busid, uint8_t ep, uint8_t ch, int volume_db);
 void usb_uac_dispatch_set_mute(uint8_t busid, uint8_t ep, uint8_t ch, bool mute);
+int usb_uac_dispatch_get_volume(uint8_t busid, uint8_t ep, uint8_t ch);
+bool usb_uac_dispatch_get_mute(uint8_t busid, uint8_t ep, uint8_t ch);
 uint32_t usb_uac_dispatch_get_sampling_freq(uint8_t busid, uint8_t ep);
 #endif
