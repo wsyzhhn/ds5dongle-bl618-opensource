@@ -245,3 +245,17 @@ Added `src/feature_transaction.c/.h` as a transport-independent building block f
 Host tests cover matching and mismatching DATA, HANDSHAKE correlation without identity inference, local submission retry budget, response timeout retry/failure, tick wraparound, busy-request rejection, and cancellation. The new module is included in the firmware CMake source list and the host CI workflow.
 
 **Scope boundary:** this is currently an isolated tested primitive, not yet connected to `bt_hid_host.c`. The live DS4/DS5 handshake callbacks still have their original weak response correlation until the next integration step. The module also does not decide which HIDP HANDSHAKE status is acceptable, validate any controller-specific Feature payload/CRC, or choose the DS4/DS5 request sequence; those decisions belong in the controller manager after the wire-format evidence is complete.
+
+### DS5 handshake transaction integration and pre-identification output gate — 2026-12-15
+
+The pure transaction tracker is now integrated into the existing DS5 control-channel handshake path:
+
+- The outstanding GET_REPORT Report ID remains active until a matching Feature DATA response or a correlated HIDP HANDSHAKE arrives.
+- A Feature DATA packet with a different Report ID is ignored; it is not cached and does not advance the handshake.
+- A HIDP `INVALID_ID` is tolerated only when the outstanding request is Report ID `0x70` (the DS5 Edge probe). The same status for `0x09`, `0x20`, `0x22`, or `0x05` aborts the handshake instead of being treated as ordinary DualSense evidence.
+- Each successfully submitted GET_REPORT gets a 1-second response deadline and one bounded retry. The existing 10-second total handshake watchdog remains in place. Exhausted send or response retries fail closed by disconnecting.
+- The transaction is reset at the beginning of a new handshake and cancelled when the control channel disconnects.
+
+The early DS5 `0x32` primer callback has been removed from the L2CAP interrupt-channel-open path, and the main application no longer sends the primer or activates DS5 audio during the HANDSHAKE state. The existing CONNECTED callback is now the first place that sends the DS5 primer. The DS5 input callback also rejects input until `ds5_connected` is true and requires Report ID `0x31` with the full 78-byte report length.
+
+**Important limitation:** the live host is still a DS5 handshake implementation. A DS4 that rejects the first DS5-specific Feature request will now be disconnected safely; it is not yet recognized or routed to the DS4 protocol. This deliberately avoids sending DS5 output or parsing DS4 input as DS5 while the family is unknown. DS4 probing, validated positive identity evidence, and USB persona selection remain the next implementation phase. The host-side CI tests exercise the transaction primitive and policy, but do not compile the BL616 SDK application or prove hardware behavior.
