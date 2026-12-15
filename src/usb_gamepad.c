@@ -639,7 +639,7 @@ static void (*hook_configured)(void) = NULL;
 static USB_NOCACHE_RAM_SECTION uint8_t usb_in_buf[64];
 static USB_NOCACHE_RAM_SECTION uint8_t kbd_buf[USB_KBD_EP_MPS];
 
-static volatile uint8_t pending_payload[DS5_USB_INPUT_PAYLOAD_LEN];
+static volatile uint8_t pending_report[64];
 static volatile bool    pending_active = false;
 
 ATTR_TCM_SECTION
@@ -673,9 +673,7 @@ static void try_send_pending(void)
     if (!still_pending)
         return;
 
-    usb_in_buf[0] = DS5_USB_REPORT_ID_INPUT;
-    memcpy(usb_in_buf + 1, (const void *)pending_payload,
-           DS5_USB_INPUT_PAYLOAD_LEN);
+    memcpy(usb_in_buf, (const void *)pending_report, sizeof(usb_in_buf));
     int ret = usbd_ep_start_write(0, USB_GAMEPAD_EP_IN, usb_in_buf, 64);
     if (ret < 0) {
         ep_in_busy = false;
@@ -1132,7 +1130,27 @@ int usb_gamepad_send_raw_input(const uint8_t *payload)
         bflb_irq_restore(key);
         return -1;
     }
-    memcpy((void *)pending_payload, payload, DS5_USB_INPUT_PAYLOAD_LEN);
+    pending_report[0] = DS5_USB_REPORT_ID_INPUT;
+    memcpy((void *)&pending_report[1], payload, DS5_USB_INPUT_PAYLOAD_LEN);
+    pending_active = true;
+    bflb_irq_restore(key);
+
+    try_send_pending();
+    return 0;
+}
+
+ATTR_TCM_SECTION
+int usb_gamepad_send_ds4_input_report(const uint8_t *report)
+{
+    if (report == NULL || report[0] != 0x01)
+        return -1;
+
+    uintptr_t key = bflb_irq_save();
+    if (!usb_configured || usb_quiescing) {
+        bflb_irq_restore(key);
+        return -1;
+    }
+    memcpy((void *)pending_report, report, sizeof(pending_report));
     pending_active = true;
     bflb_irq_restore(key);
 
