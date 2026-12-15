@@ -12,6 +12,13 @@ Base: DS5 `master` at `f7e36e1fb13151a7e9d376fe2f74f29cca104185`
 - DS5 application baseline remains byte-for-byte based on its upstream master at the time this branch was created.
 - DS4 remains a separate reference repository. Do not merge its Git history or replace the DS5 application tree wholesale.
 
+## DS4 USB descriptor assets imported — 2026-12-15
+
+- Imported the reference project's 507-byte DS4 v2 HID report descriptor into `src/ds4_hid_desc.h` without modifying its bytes.
+- Imported the 184-byte DS4 UAC1 function descriptor into `src/ds4_usb_audio_desc.h`. It preserves the DS4 endpoint topology: speaker ISO OUT `0x01` at 132 bytes and microphone ISO IN `0x82` at 34 bytes; the DS4 gamepad interrupt IN endpoint remains `0x84`.
+- Added a host test that pins the HID descriptor's 507-byte FNV-1a fingerprint and validates the audio descriptor size, endpoint addresses, and maximum packet sizes. The latest host CI run passed.
+- These are verified descriptor assets only. They are not yet selected by the runtime persona manager, and the DS4 UAC1 adapter/session core has not yet been ported into the unified runtime.
+
 ## Confirmed application-level differences
 
 | Area | DS5 baseline | DS4 reference | Integration consequence |
