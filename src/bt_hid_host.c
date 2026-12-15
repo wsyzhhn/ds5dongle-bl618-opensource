@@ -482,23 +482,20 @@ static int l2cap_ctrl_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
         if (hid_ctx.state == BT_HID_STATE_HANDSHAKE) {
             uint8_t requested_id = handshake_txn.requested_report_id;
             feature_txn_result_t result =
-                feature_txn_on_handshake(&handshake_txn);
+                feature_txn_on_handshake(&handshake_txn, param,
+                                         HID_HANDSHAKE_INVALID_ID, 0x70);
 
-            if (result != FEATURE_TXN_HANDSHAKE) {
-                LOG_WRN("[HID] Unmatched HIDP HANDSHAKE ignored\n");
-                break;
-            }
-
-            /* INVALID_ID is a non-Edge result only for the final Edge probe. */
-            if (param == HID_HANDSHAKE_INVALID_ID && requested_id == 0x70) {
+            if (result == FEATURE_TXN_HANDSHAKE_TOLERATED) {
                 hid_ctx.check_dse = false;
                 hid_ctx.is_dse = false;
-                LOG_INF("[HID] Edge probe returned INVALID_ID; Edge feature is unsupported\n");
+                LOG_INF("[HID] INVALID_ID for Edge-only report 0x70; Edge unsupported\n");
                 set_state(BT_HID_STATE_CONNECTED);
-            } else {
-                LOG_ERR("[HID] Unexpected HANDSHAKE status=0x%02x for report=0x%02x\n",
+            } else if (result == FEATURE_TXN_HANDSHAKE_REJECTED) {
+                LOG_ERR("[HID] Rejected HANDSHAKE status=0x%02x for report=0x%02x\n",
                         param, requested_id);
                 handshake_abort("controller rejected required Feature report");
+            } else {
+                LOG_WRN("[HID] Unmatched HIDP HANDSHAKE ignored\n");
             }
         }
         break;
