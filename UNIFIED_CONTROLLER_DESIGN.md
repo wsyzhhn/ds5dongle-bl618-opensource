@@ -498,3 +498,12 @@ This is only the BT output bootstrap. Normal USB-originated DS4 rumble/LED/volum
 
 
 The DS4 primer is queued from usb_task rather than sent in the Bluetooth state callback. The helper returns the actual TX enqueue result; if the FIFO is full, usb_task retries after 100 ms while the state remains DS4_READY. The retry clock is a 32-bit millisecond tick to avoid a torn 64-bit cross-context timestamp, and the DS4 output header is reset to its default value on each new handshake.
+
+
+## USB V2 endpoint-cancel witness policy isolated — 2026-12-15
+
+- Added `src/usb_ep_cancel_witness.h`, a host-testable policy layer extracted from the DS4 reference driver's cancellation-witness contract. It models NONE/PENDING/SETTLED, stale-completion accounting, and the 20 ms diagnostic timeout.
+- The timeout is deliberately non-authoritative: it increments a diagnostic counter once but never settles a pending cancellation. Only a clean completion-bit observation may settle it.
+- Added host tests for clean settlement, repeated late completions, timeout non-settlement, one-shot timeout accounting, clear, and null handling. CI compiles with `-std=c11 -Wall -Wextra -Werror`.
+- **Not yet ported into the SDK driver.** The production integration still requires IRQ-masked serialization between cancel and submit, a hardware START/completion-bit poll for idle-bus settlement, ISR suppression of stale callbacks, and API declarations in CherryUSB. This policy module alone does not make endpoint cancellation available to firmware.
+- The `sqlCRT/bouffalo_sdk` repository was readable but the GitHub integration rejected branch creation with HTTP 403 (no write permission). No SDK files were changed. The next SDK step must be applied in a writable fork/branch; do not work around this by replacing the SDK wholesale or claiming the runtime barrier is complete.
