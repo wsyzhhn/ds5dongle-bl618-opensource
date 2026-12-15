@@ -35,8 +35,11 @@ static void validate_descriptor_tree(const uint8_t *d, size_t len)
             if (alt == 0)
                 interfaces++;
         } else if (type == 0x05) {
-            assert(n == 7);
             uint8_t address = d[off + 2];
+            /* UAC1 isochronous endpoints include bRefresh/bSynchAddress
+             * (9 bytes); the HID interrupt endpoint is the 7-byte form. */
+            assert((address == DS4_AUDIO_EP_OUT || address == DS4_AUDIO_EP_IN)
+                       ? n == 9 : n == 7);
             uint8_t transfer = d[off + 3] & 0x03;
             uint16_t mps = (uint16_t)d[off + 4] |
                            ((uint16_t)d[off + 5] << 8);
