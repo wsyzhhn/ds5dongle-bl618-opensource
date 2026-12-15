@@ -413,6 +413,19 @@ static void on_hid_state(enum bt_hid_host_state state)
         break;
     }
 
+    case BT_HID_STATE_DS4_READY:
+        /*
+         * DS4 bootstrap is now validated, but the DS4 USB/audio persona has
+         * not yet been integrated. Keep all DS5 forwarding and audio paths
+         * disabled rather than interpreting DS4 reports as DualSense data.
+         */
+        connecting_start_tick = 0;
+        handshake_start_us = 0;
+        ds5_connected = false;
+        usb_fwd_count = 0;
+        LOG_INF("[MAIN] State: DS4_READY (identified; DS4 USB persona pending)\\n");
+        break;
+
     case BT_HID_STATE_CONNECTED: {
         connecting_start_tick = 0;
         bool is_dse = bt_hid_host_is_dse();
