@@ -12,6 +12,12 @@ Base: DS5 `master` at `f7e36e1fb13151a7e9d376fe2f74f29cca104185`
 - DS5 application baseline remains byte-for-byte based on its upstream master at the time this branch was created.
 - DS4 remains a separate reference repository. Do not merge its Git history or replace the DS5 application tree wholesale.
 
+## DS4 audio protocol core imported — 2026-12-15
+
+- Imported `ds4_audio_proto.c`, `ds4_audio_proto.h`, and `ds4_audio_proto_port.h` from the DS4 reference project. The core is SDK-independent; its only firmware port dependencies are the IRQ-safe lock, monotonic clock, and descriptor-defined endpoint addresses.
+- Added a focused host test for speaker PCM block round-trip, mic ring publication/submission, completion handling, and session-generation rejection after mic close. The workflow builds the imported core with `P0_HOST_TEST` and `-Wall -Wextra -Werror`.
+- The protocol core is imported and host-tested, but is not yet added to the firmware target or connected to the DS4 UAC1 adapter, SBC tasks, or BT audio report routing.
+
 ## DS4 USB descriptor assets imported — 2026-12-15
 
 - Imported the reference project's 507-byte DS4 v2 HID report descriptor into `src/ds4_hid_desc.h` without modifying its bytes.
