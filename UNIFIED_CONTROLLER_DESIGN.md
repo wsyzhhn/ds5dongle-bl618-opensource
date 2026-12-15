@@ -85,3 +85,24 @@ Base: DS5 `master` at `f7e36e1fb13151a7e9d376fe2f74f29cca104185`
 
 - The DS5 SDK's `usbd_deinitialize()` calls `usb_dc_deinit()` before application/class DEINIT notifications. The DS4 vendored SDK calls application/class DEINIT notifications first, then `usb_dc_deinit()`. This ordering difference is material because class/application callbacks may need to retire active endpoint/audio state while the controller driver is still available.
 - Both inspected `usbd_audio_init_intf()` implementations republish the UAC version/table/count on every registration. However, application-owned USB audio DMA state, endpoint busy flags, queues and codec tasks are outside CherryUSB's class-global state and must be stopped/reset explicitly before deinit.
+
+
+## SDK comparison — expanded audit (2026-12-15)
+
+The two SDK trees are not just different copies of the same small patch set:
+
+- DS5's required `sqlCRT/bouffalo_sdk` README pins the project to that fork. Its master is 40 commits ahead of its `v2.3.28` tag (compare base `08b7d542ab7699d6a149da6877b5e009e30146a0`), with 300 changed paths in the compare response.
+- Relevant DS5 SDK commits include `7c07c242f9` (register `hid_tx_pool/hid_rx_pool` for BT HID host), `04428daff4` (UAC SET_RES/SET_MIN/SET_MAX handling for Linux), and `3fc56163f6` (L2CAP BR callback send / HCI-ACK flow control). Later commits also tune BR L2CAP timeouts. These are DS5 runtime dependencies and must not be lost.
+- The DS4 vendored SDK documents a different lineage: upstream base `42c20811` plus local `ec8c6e9d`, 15 files and +2028/-91. Its local patch set includes endpoint cancellation/witness semantics, a revised BL616 USB ISO/F0 guard, CherryUSB SET_INTERFACE endpoint-set handling, UAC request length validation, and BT conn/L2CAP ownership/nonblocking-send fixes.
+- Direct content hashes differ between DS5 SDK master and the DS4 vendored SDK for every high-risk file checked: `bflb_usb_v2.c`, `usbd_core.c/.h`, `usbd_audio.c`, `usb_audio.h`, `conn.c`, `conn_internal.h`, `l2cap.c`, `l2cap_br.c`, and `l2cap_internal.h`. This is not proof that every differing line is a conflict; it is proof that a blind file copy is unsafe.
+- Therefore the current integration keeps the DS5 SDK untouched. The DS4 SDK patches are a porting backlog, not yet applied. Each patch must be rebased semantically onto the DS5 fork and checked against DS5's extra HID pools, audio request support, L2CAP callback flow control and timeout changes.
+
+## Code migration status
+
+- [x] Imported the DS4 protocol-only module from the DS4 fork without importing its application orchestration: `src/ds4_protocol.h` and `src/ds4_protocol.c`.
+- [x] Added `src/ds4_protocol.c` to the DS5 application's CMake source list.
+- [ ] No DS4 Bluetooth callback, USB descriptor, USB audio, codec, or output-report path has been connected yet.
+- [ ] No firmware compile has been run. The import is source-level only and must pass the normal BL616 build before it is treated as compile-verified.
+- [ ] Add host-side protocol tests for DS4 CRC, output report construction, calibration byte reordering, and neutral-input boundary cases before enabling runtime dispatch.
+
+The imported DS4 protocol files retain their original `ds4_*` symbols and `DS4_*` constants, so they do not collide with the existing `ds5_*` API. They are currently compiled but not called; no runtime behavior is intentionally changed by this step.
