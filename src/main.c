@@ -302,17 +302,11 @@ static void send_led_primer(void)
     bt_hid_host_send_output(buf, DS5_BT_OUTPUT_EXT_SIZE);
 }
 
-/* Called from l2cap_intr_connected (earliest possible moment, pre-HANDSHAKE).
- * Sends the 0x32 primer to the controller immediately when L2CAP opens. */
-static void on_hid_primer(void)
-{
-    send_led_primer();
-    LOG_INF("[MAIN] Primer sent from l2cap_intr_connected\n");
-}
-
 static void on_hid_input(const uint8_t *data, uint16_t len)
 {
-    if (len < 3) return;
+    if (!ds5_connected || len < DS5_BT_INPUT_REPORT_SIZE ||
+        data[0] != DS5_BT_INPUT_REPORT_ID)
+        return;
 
     /* data[0] = report ID (0x31), data[1] = flags */
     if ((data[1] >> 1) & 1) {
@@ -412,14 +406,10 @@ static void on_hid_state(enum bt_hid_host_state state)
 
     case BT_HID_STATE_HANDSHAKE: {
         connecting_start_tick = 0;
-        /* primer_cb already fired from l2cap_intr_connected (earliest possible).
-         * Re-send here in case the state machine order differs on some reconnects.
-         * Also update audio active state. */
-        send_led_primer();
-        if (usb_audio_is_active())
-            state_mgr_set_spk_active(true);
+        /* Controller family is not confirmed yet: do not send DS5 output
+         * reports or activate the DS5 audio path during probing. */
         handshake_start_us = bflb_mtimer_get_time_us();
-        LOG_INF("[MAIN] State: HANDSHAKE (0x32 sent)\n");
+        LOG_INF("[MAIN] State: HANDSHAKE (controller probing)\n");
         break;
     }
 
@@ -436,6 +426,8 @@ static void on_hid_state(enum bt_hid_host_state state)
         }
 
         handshake_start_us = 0;
+        if (usb_audio_is_active())
+            state_mgr_set_spk_active(true);
 
         if (ever_connected) {
             if (usb_deferred_disc_us) {
@@ -540,7 +532,6 @@ static void bt_task(void *arg)
     struct bt_hid_host_config cfg = {
         .input_cb   = on_hid_input,
         .state_cb   = on_hid_state,
-        .primer_cb  = on_hid_primer,
         .target_vid = DS5_VID,
         .target_pid = DS5_PID,
     };
