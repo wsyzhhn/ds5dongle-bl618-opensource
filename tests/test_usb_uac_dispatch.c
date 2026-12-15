@@ -43,6 +43,11 @@ int main(void)
     usb_uac_dispatch_open(0, 1);
     assert(a_open == 0 && b_open == 0);
     assert(!usb_uac_select_backend(USB_UAC_PERSONA_DS4));
+    const usb_uac_backend_ops_t incomplete = {
+        .open = ao
+    };
+
+    assert(!usb_uac_register_backend(USB_UAC_PERSONA_DS4, &incomplete));
     assert(usb_uac_register_backend(USB_UAC_PERSONA_DS4, &a));
     assert(usb_uac_register_backend(USB_UAC_PERSONA_DS5, &b));
 
