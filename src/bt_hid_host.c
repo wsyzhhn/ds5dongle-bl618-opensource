@@ -250,7 +250,6 @@ static struct {
 
     bt_hid_input_cb_t  input_cb;
     bt_hid_state_cb_t  state_cb;
-    bt_hid_primer_cb_t primer_cb;
     uint16_t filter_vid;
     uint16_t filter_pid;
 } hid_ctx;
@@ -610,11 +609,7 @@ static void l2cap_intr_connected(struct bt_l2cap_chan *chan)
     hid_ctx.intr_connected = true;
 
 
-    /* Fire primer callback immediately — equivalent to DS5Dongle's
-     * L2CAP_EVENT_CHANNEL_OPENED handler calling update_state(yellow).
-     * This is the earliest possible moment to send the 0x32 primer. */
-    if (hid_ctx.primer_cb)
-        hid_ctx.primer_cb();
+    /* DS5-specific output is deferred until the DS5 handshake completes. */
 
     /* Successful L2CAP HID open removes this MAC from the blacklist,
      * treating it as an explicit user re-pair (PS+Share mode). */
@@ -1301,7 +1296,6 @@ int bt_hid_host_init(const struct bt_hid_host_config *config)
     feature_cache_clear();
     hid_ctx.input_cb   = config->input_cb;
     hid_ctx.state_cb   = config->state_cb;
-    hid_ctx.primer_cb  = config->primer_cb;
     hid_ctx.filter_vid = config->target_vid;
     hid_ctx.filter_pid = config->target_pid;
     hid_ctx.state      = BT_HID_STATE_IDLE;
