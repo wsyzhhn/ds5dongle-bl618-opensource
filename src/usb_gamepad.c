@@ -1,4 +1,5 @@
 #include "usb_gamepad.h"
+#include "usb_persona.h"
 #include "compiler/compiler_ld.h"
 #include "ds5_usb_audio.h"
 #include "usb_uac_dispatch.h"
@@ -428,7 +429,7 @@ static uint8_t device_desc[] = {
 #define KBD_SUBCLASS_OFF (KBD_INTF_OFF + 6)  /* bInterfaceSubClass in kbd intf */
 #define KBD_PROTOCOL_OFF (KBD_INTF_OFF + 7)  /* bInterfaceProtocol in kbd intf */
 
-static uint8_t config_desc[USB_HID_CONFIG_SIZE] = {
+static const uint8_t config_desc_template[USB_HID_CONFIG_SIZE] = {
     /* Configuration Descriptor (9 bytes) */
     0x09, 0x02,
     USB_HID_CONFIG_SIZE & 0xFF, (USB_HID_CONFIG_SIZE >> 8) & 0xFF,
@@ -493,6 +494,9 @@ static uint8_t config_desc[USB_HID_CONFIG_SIZE] = {
     USB_KBD_EP_MPS, 0x00,
     USB_KBD_INTERVAL_MS,
 };
+static uint8_t config_desc[USB_HID_CONFIG_SIZE];
+static bool config_desc_ready = false;
+static uint8_t current_polling_mode = 2;
 
 /* ---- Advance-mode descriptor callbacks ---- */
 
@@ -619,6 +623,7 @@ static struct usbd_interface kbd_intf;
 static struct usbd_endpoint  kbd_ep_in;
 
 static volatile bool usb_configured = false;
+static volatile bool usb_detached_event = false;
 static volatile bool usb_quiescing = false;
 static volatile bool ep_in_busy = false;
 static volatile bool kbd_ep_busy = false;
@@ -750,7 +755,11 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
         LOG_INF("[USB-EVT] CONNECTED (VBUS detected)\n");
         break;
     case USBD_EVENT_DISCONNECTED:
-        LOG_INF("[USB-EVT] DISCONNECTED (VBUS lost)\n");
+        usb_detached_event = true;
+        LOG_INF("[USB-EVT] DISCONNECTED (VBUS lost)\\n");
+        break;
+    case USBD_EVENT_DEINIT:
+        usb_configured = false;
         break;
     case USBD_EVENT_SET_REMOTE_WAKEUP:
         LOG_INF("[USB-EVT] SET_REMOTE_WAKEUP\n");
@@ -773,8 +782,10 @@ void usb_gamepad_set_dse_mode(bool dse)
     device_desc[DEVICE_DESC_PID_OFF + 1] = (pid >> 8) & 0xFF;
 
     uint16_t rdl = dse ? HID_REPORT_DESC_SIZE_DSE : HID_REPORT_DESC_SIZE_DS;
-    config_desc[CONFIG_DESC_WDLEN_OFF]     = rdl & 0xFF;
-    config_desc[CONFIG_DESC_WDLEN_OFF + 1] = (rdl >> 8) & 0xFF;
+    if (config_desc_ready) {
+        config_desc[CONFIG_DESC_WDLEN_OFF]     = rdl & 0xFF;
+        config_desc[CONFIG_DESC_WDLEN_OFF + 1] = (rdl >> 8) & 0xFF;
+    }
 
     LOG_INF("[USB] DSE mode: %s (PID=0x%04X, rdl=%u)\n",
            dse ? "Edge" : "Standard", pid, rdl);
@@ -848,10 +859,11 @@ void usb_gamepad_process_deferred(void)
     }
 }
 
-int usb_gamepad_init(usb_gamepad_output_cb_t output_cb)
+int usb_gamepad_register(usb_gamepad_output_cb_t output_cb)
 {
+
     output_callback = output_cb;
-    usb_quiescing = false;
+    usb_quiescing = true;
     usb_configured = false;
     ep_in_busy = false;
     kbd_ep_busy = false;
@@ -865,6 +877,13 @@ int usb_gamepad_init(usb_gamepad_output_cb_t output_cb)
                                         sizeof(set_report_entry_t));
 
     LOG_INF("[USB-INIT] === USB Initialization Start ===\n");
+
+    /* Restore the immutable descriptor template before each persona register.
+     * A prior enumeration may have shortened wTotalLength when KBD was absent. */
+    memcpy(config_desc, config_desc_template, sizeof(config_desc));
+    config_desc_ready = true;
+    usb_gamepad_set_dse_mode(current_dse_mode);
+    usb_gamepad_set_polling_rate(current_polling_mode);
 
     /* Inject audio descriptor bytes into config_desc */
     uint16_t audio_len;
@@ -934,7 +953,11 @@ int usb_gamepad_init(usb_gamepad_output_cb_t output_cb)
     }
     LOG_INF("[USB-INIT] Endpoints: GP_IN=0x%02x KBD_IN=0x%02x (OUT via EP0)\n",
            USB_GAMEPAD_EP_IN, need_kbd ? USB_KBD_EP_IN : 0);
+    return 0;
+}
 
+int usb_gamepad_start(void)
+{
     /* Read registers BEFORE usbd_initialize */
     {
         volatile uint32_t *dev_ctl = (volatile uint32_t *)(USB_BASE + 0x100);
@@ -945,7 +968,12 @@ int usb_gamepad_init(usb_gamepad_output_cb_t output_cb)
 
     LOG_INF("[USB-INIT] Calling usbd_initialize(0, 0x%08lx, handler)...\n",
            (unsigned long)USB_BASE);
-    usbd_initialize(0, USB_BASE, usbd_event_handler);
+    usb_quiescing = false;
+    int ret = usbd_initialize(0, USB_BASE, usbd_event_handler);
+    if (ret < 0) {
+        usb_quiescing = true;
+        return ret;
+    }
     LOG_INF("[USB-INIT] usbd_initialize returned\n");
 
     /* Read registers AFTER usbd_initialize (before fixup) */
@@ -997,8 +1025,66 @@ int usb_gamepad_init(usb_gamepad_output_cb_t output_cb)
     LOG_INF("[USB-INIT]   Kit Pin 38 (USB_DP) -> cable D+ (green)\n");
     LOG_INF("[USB-INIT]   Kit Pin 21/22 (GND) -> cable GND (black)\n");
 #endif
+    return ret;
+
+}
+
+int usb_gamepad_init(usb_gamepad_output_cb_t output_cb)
+{
+    int ret = usb_gamepad_register(output_cb);
+    if (ret < 0)
+        return ret;
+    return usb_gamepad_start();
+}
+
+int usb_gamepad_deinit(void)
+{
+    if (!usb_gamepad_is_quiesced())
+        return -1;
+
+    int ret = usbd_deinitialize(0);
+    if (ret < 0)
+        return ret;
+    if (!usb_uac_select_backend(USB_UAC_PERSONA_NONE))
+        return -1;
+
+    usb_configured = false;
+    kbd_registered = false;
+    usb_quiescing = true;
     return 0;
 }
+
+void usb_gamepad_reset_persona_state(void)
+{
+    uintptr_t key = bflb_irq_save();
+    usb_configured = false;
+    usb_quiescing = true;
+    ep_in_busy = false;
+    kbd_ep_busy = false;
+    kbd_ep_busy_since_us = 0;
+    pending_active = false;
+    pending_feature_rid = 0;
+    usb_detached_event = false;
+    bflb_irq_restore(key);
+
+    if (set_report_queue)
+        xQueueReset(set_report_queue);
+}
+
+bool usb_gamepad_take_detached_event(void)
+{
+    uintptr_t key = bflb_irq_save();
+    bool detached = usb_detached_event;
+    usb_detached_event = false;
+    bflb_irq_restore(key);
+    return detached;
+}
+
+bool usb_gamepad_is_configured(void)
+{
+    return usb_configured && !usb_quiescing;
+}
+
 
 void usb_gamepad_set_suspend_hooks(void (*on_suspend)(void),
                                    void (*on_resume)(void),
@@ -1011,6 +1097,9 @@ void usb_gamepad_set_suspend_hooks(void (*on_suspend)(void),
 
 void usb_gamepad_set_polling_rate(uint8_t mode)
 {
+    current_polling_mode = mode;
+    if (!config_desc_ready)
+        return;
     uint8_t interval;
 #ifdef FORCE_FS_MODE
     /* FS: bInterval = N ms (linear), USB polls 2x target for headroom */
