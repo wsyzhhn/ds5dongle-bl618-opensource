@@ -117,3 +117,10 @@ The imported DS4 protocol files retain their original `ds4_*` symbols and `DS4_*
 - DS5's main task currently starts with DS5 audio initialized and USB configured as DS5/Edge before a controller is identified. Therefore, simply changing the BT input callback is insufficient: the USB/audio start sequence must become controller-neutral and wait for a confirmed persona, or explicitly retain a safe no-controller persona until identification.
 
 **Implementation consequence:** do not patch only the `INVALID_ID` branch and call it done. The detector needs an explicit outstanding-request ID, bounded response/timeout handling, an UNKNOWN state, and a separate controller-type result delivered before the application enables persona-specific audio/output/USB forwarding. The first DS4/DS5 feature-report discriminator must be verified against exact response lengths and CRC layouts before coding. The current protocol-only import is intentionally not wired into the runtime yet.
+
+
+## Verification update
+
+- [x] Host-side DS4 protocol unit tests added and executed by GitHub Actions.
+- [x] Workflow run `49448904507` completed successfully: host C compilation passed with `-Wall -Wextra -Werror`, and all DS4 protocol assertions passed.
+- [ ] Full BL616/BL618 firmware build remains unrun; this CI job does not compile the Bouffalo SDK application or exercise USB/BT hardware.
