@@ -263,7 +263,7 @@ static void cache_output_state(const uint8_t *set_state_data)
     }
 }
 
-/* Send the 0x32 LED primer — shared by primer_cb and reconnect handler */
+/* Send the 0x32 LED primer after DS5 handshake confirmation. */
 static void send_led_primer(void)
 {
     state_mgr_init(init_set_state, DS5_USB_OUTPUT_PAYLOAD_LEN);
