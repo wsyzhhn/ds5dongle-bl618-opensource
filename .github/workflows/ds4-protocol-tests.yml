@@ -85,3 +85,47 @@ jobs:
             -o /tmp/test_ds4_input
       - name: Run DS4 input decode tests
         run: /tmp/test_ds4_input
+
+  firmware-build:
+    needs: host-tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout unified firmware
+        uses: actions/checkout@v4
+
+      - name: Checkout patched Bouffalo SDK
+        run: |
+          git clone --depth 1 --branch feature/usb-v2-endpoint-cancel-witness \
+            https://github.com/wsyzhhn/bouffalo_sdk.git "$GITHUB_WORKSPACE/bouffalo_sdk"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build \
+            libncurses5-dev libncursesw5-dev bison flex
+
+      - name: Install T-Head Xuantie toolchain
+        run: |
+          mkdir -p "$HOME/riscv-toolchain/toolchain"
+          curl -fL --retry 3 \
+            "https://occ-oss-prod.oss-cn-hangzhou.aliyuncs.com/resource//1705395512373/Xuantie-900-gcc-elf-newlib-x86_64-V2.8.1-20240115.tar.gz" \
+            -o /tmp/xuantie-toolchain.tar.gz
+          tar -xzf /tmp/xuantie-toolchain.tar.gz \
+            -C "$HOME/riscv-toolchain/toolchain" --strip-components=1
+          "$HOME/riscv-toolchain/toolchain/bin/riscv64-unknown-elf-gcc" --version
+
+      - name: Build LCTech BL616 firmware (Full-Speed)
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          BOARD_TYPE: lctech616
+          USB_SPEED: fs
+        run: bash build_macos.sh rebuild
+
+      - name: Upload firmware package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds4-ds5-unified-bl616-fs
+          path: firmware/lctech616/
+          if-no-files-found: error
+          retention-days: 14
