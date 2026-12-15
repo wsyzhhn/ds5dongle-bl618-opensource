@@ -589,9 +589,10 @@ bool usb_audio_mic_is_active(void)
 
 void usb_audio_mic_stop(void)
 {
+    /* Do not reset the ring while an already-reserved mic IN transfer may
+     * still be copying from it. The next usbd_audio_open() resets the ring
+     * after the previous persona's drain barrier has passed. */
     uintptr_t key = bflb_irq_save();
     mic_active = false;
-    mic_ring_wr = 0;
-    mic_ring_rd = 0;
     bflb_irq_restore(key);
 }
