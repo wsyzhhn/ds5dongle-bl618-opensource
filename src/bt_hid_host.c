@@ -2,6 +2,7 @@
 #include "ds5_protocol.h"
 #include "dse.h"
 #include "feature_transaction.h"
+#include "feature_report_validate.h"
 
 #include <bluetooth/bluetooth.h>
 #include <bluetooth/conn.h>
@@ -405,6 +406,16 @@ static struct net_buf *l2cap_alloc_buf(struct bt_l2cap_chan *chan)
     return net_buf_alloc(&hid_rx_pool, K_NO_WAIT);
 }
 
+static uint16_t handshake_feature_expected_length(uint8_t report_id)
+{
+    switch (report_id) {
+    case 0x09: return 20; /* DualSense pairing info */
+    case 0x20: return 64; /* DualSense firmware info */
+    case 0x05: return 41; /* DS4/DualSense BT calibration */
+    default:   return 0;  /* Unknown exact size: still require valid CRC */
+    }
+}
+
 static void handshake_abort(const char *reason)
 {
     LOG_ERR("[HID] Handshake aborted: %s\n", reason);
@@ -517,7 +528,18 @@ static int l2cap_ctrl_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
                     break;
                 }
 
-                LOG_INF("[HID] Matched Feature report id=0x%02x len=%d\n",
+                feature_report_validation_t validation =
+                    feature_report_validate(data + 1, (uint16_t)(len - 1),
+                                            rid,
+                                            handshake_feature_expected_length(rid));
+                if (validation != FEATURE_REPORT_VALID) {
+                    LOG_ERR("[HID] Feature report 0x%02x validation failed (%d, wire_len=%u)\n",
+                            rid, validation, len - 1);
+                    handshake_abort("invalid Feature report length or CRC");
+                    break;
+                }
+
+                LOG_INF("[HID] Matched and CRC-validated Feature report id=0x%02x len=%d\n",
                         rid, len - 2);
                 feature_cache_store(rid, data + 2, len - 2);
                 hid_ctx.handshake_next++;
