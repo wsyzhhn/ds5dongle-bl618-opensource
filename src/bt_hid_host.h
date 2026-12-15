@@ -48,10 +48,6 @@ enum bt_hid_host_state {
 
 typedef void (*bt_hid_input_cb_t)(const uint8_t *data, uint16_t len);
 typedef void (*bt_hid_state_cb_t)(enum bt_hid_host_state state);
-/* Called immediately when HID interrupt L2CAP channel opens —
- * equivalent to DS5Dongle's L2CAP_EVENT_CHANNEL_OPENED handler.
- * Use this to send the initial 0x32 primer as early as possible. */
-
 struct bt_hid_host_config {
     bt_hid_input_cb_t  input_cb;
     bt_hid_state_cb_t  state_cb;
