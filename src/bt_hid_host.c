@@ -493,9 +493,8 @@ static int l2cap_ctrl_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
             if (param == HID_HANDSHAKE_INVALID_ID && requested_id == 0x70) {
                 hid_ctx.check_dse = false;
                 hid_ctx.is_dse = false;
-                LOG_INF("[HID] Edge probe returned INVALID_ID; non-Edge DS5\\n");
-                hid_ctx.handshake_next++;
-                handshake_send_next();
+                LOG_INF("[HID] Edge probe returned INVALID_ID; Edge feature is unsupported\\n");
+                set_state(BT_HID_STATE_CONNECTED);
             } else {
                 LOG_ERR("[HID] Unexpected HANDSHAKE status=0x%02x for report=0x%02x\\n",
                         param, requested_id);
