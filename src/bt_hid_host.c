@@ -406,15 +406,6 @@ static struct net_buf *l2cap_alloc_buf(struct bt_l2cap_chan *chan)
     return net_buf_alloc(&hid_rx_pool, K_NO_WAIT);
 }
 
-static uint16_t handshake_feature_expected_length(uint8_t report_id)
-{
-    switch (report_id) {
-    case 0x09: return 20; /* DualSense pairing info */
-    case 0x20: return 64; /* DualSense firmware info */
-    case 0x05: return 41; /* DS4/DualSense BT calibration */
-    default:   return 0;  /* Unknown exact size: still require valid CRC */
-    }
-}
 
 static void handshake_abort(const char *reason)
 {
@@ -504,80 +495,117 @@ static int l2cap_ctrl_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
 
     switch (trans) {
     case HID_TRANS_HANDSHAKE:
-        LOG_INF("[HID] Handshake: 0x%02x\n", param);
+        LOG_INF("[HID] Handshake: 0x%02x\\n", param);
         if (hid_ctx.state == BT_HID_STATE_HANDSHAKE) {
             uint8_t requested_id = handshake_txn.requested_report_id;
-            feature_txn_result_t result =
+            feature_txn_result_t txn_result =
                 feature_txn_on_handshake(&handshake_txn, param,
-                                         HID_HANDSHAKE_INVALID_ID, 0x70);
+                                         HID_HANDSHAKE_INVALID_ID,
+                                         requested_id);
 
-            if (result == FEATURE_TXN_HANDSHAKE_TOLERATED) {
-                hid_ctx.check_dse = false;
-                hid_ctx.is_dse = false;
-                LOG_INF("[HID] INVALID_ID for Edge-only report 0x70; Edge unsupported\n");
-                set_state(BT_HID_STATE_CONNECTED);
-            } else if (result == FEATURE_TXN_HANDSHAKE_REJECTED) {
-                LOG_ERR("[HID] Rejected HANDSHAKE status=0x%02x for report=0x%02x\n",
+            if (txn_result == FEATURE_TXN_HANDSHAKE_TOLERATED) {
+                uint8_t next_id = 0;
+                controller_manager_event_t event =
+                    controller_manager_on_handshake(&controller_manager,
+                                                    param, &next_id);
+                if (event == CONTROLLER_MANAGER_EVENT_NEXT_REQUEST) {
+                    LOG_INF("[HID] Probe branch: INVALID_ID for 0x%02x; next=0x%02x\\n",
+                            requested_id, next_id);
+                    handshake_send_report(next_id);
+                } else if (event == CONTROLLER_MANAGER_EVENT_READY) {
+                    LOG_INF("[HID] Probe completed by correlated INVALID_ID for 0x%02x\\n",
+                            requested_id);
+                    handshake_complete(event);
+                } else {
+                    handshake_abort("controller probe rejected HIDP HANDSHAKE");
+                }
+            } else if (txn_result == FEATURE_TXN_HANDSHAKE_REJECTED) {
+                LOG_ERR("[HID] Rejected HANDSHAKE status=0x%02x for report=0x%02x\\n",
                         param, requested_id);
                 handshake_abort("controller rejected required Feature report");
             } else {
-                LOG_WRN("[HID] Unmatched HIDP HANDSHAKE ignored\n");
+                LOG_WRN("[HID] Unmatched HIDP HANDSHAKE ignored\\n");
             }
         }
         break;
 
     case HID_TRANS_DATA:
         if (param == HID_REPORT_FEATURE && hid_ctx.state == BT_HID_STATE_HANDSHAKE) {
-            if (len > 2) {
+            if (len >= 2) {
                 uint8_t rid = data[1];
-                feature_txn_result_t result =
+                feature_txn_result_t txn_result =
                     feature_txn_on_data(&handshake_txn, rid);
 
-                if (result == FEATURE_TXN_DATA_MISMATCH) {
-                    LOG_WRN("[HID] Ignore mismatched Feature DATA id=0x%02x; waiting for 0x%02x\n",
+                if (txn_result == FEATURE_TXN_DATA_MISMATCH) {
+                    LOG_WRN("[HID] Ignore mismatched Feature DATA id=0x%02x; waiting for 0x%02x\\n",
                             rid, handshake_txn.requested_report_id);
                     break;
                 }
-                if (result != FEATURE_TXN_DATA_MATCH) {
-                    LOG_WRN("[HID] Feature DATA without matching request ignored (id=0x%02x)\n",
+                if (txn_result != FEATURE_TXN_DATA_MATCH) {
+                    LOG_WRN("[HID] Feature DATA without matching request ignored (id=0x%02x)\\n",
                             rid);
                     break;
                 }
 
-                feature_report_validation_t validation =
-                    feature_report_validate(data + 1, (uint16_t)(len - 1),
-                                            rid,
-                                            handshake_feature_expected_length(rid));
-                if (validation != FEATURE_REPORT_VALID) {
-                    LOG_ERR("[HID] Feature report 0x%02x validation failed (%d, wire_len=%u)\n",
-                            rid, validation, len - 1);
+                uint16_t body_len = (uint16_t)(len - 1);
+                uint16_t expected_len =
+                    controller_manager_expected_length(&controller_manager);
+                bool crc_required =
+                    controller_manager_requires_crc(&controller_manager);
+                bool report_valid = false;
+
+                if (expected_len != 0 && body_len != expected_len) {
+                    LOG_ERR("[HID] Feature 0x%02x length mismatch: got=%u expected=%u\\n",
+                            rid, body_len, expected_len);
+                } else if (crc_required) {
+                    feature_report_validation_t validation =
+                        feature_report_validate(data + 1, body_len,
+                                                 rid, expected_len);
+                    report_valid = (validation == FEATURE_REPORT_VALID);
+                    if (!report_valid)
+                        LOG_ERR("[HID] Feature 0x%02x validation failed (%d, body_len=%u)\\n",
+                                rid, validation, body_len);
+                } else {
+                    /* DS4 0xA3 firmware info is explicitly unprotected. */
+                    report_valid = true;
+                    LOG_INF("[HID] Feature 0xA3 accepted by exact-length rule (no CRC)\\n");
+                }
+
+                if (!report_valid) {
                     handshake_abort("invalid Feature report length or CRC");
                     break;
                 }
 
-                LOG_INF("[HID] Matched and CRC-validated Feature report id=0x%02x len=%d\n",
-                        rid, len - 2);
-                feature_cache_store(rid, data + 2, len - 2);
-                hid_ctx.handshake_next++;
+                uint8_t next_id = 0;
+                controller_manager_event_t event =
+                    controller_manager_on_data(&controller_manager,
+                                               rid, body_len, true, &next_id);
+                if (event == CONTROLLER_MANAGER_EVENT_UNEXPECTED ||
+                    event == CONTROLLER_MANAGER_EVENT_FAILED) {
+                    handshake_abort("controller probe state rejected Feature DATA");
+                    break;
+                }
 
-                if (rid == 0x70 && hid_ctx.check_dse) {
-                    hid_ctx.check_dse = false;
-                    hid_ctx.is_dse = true;
-                    LOG_INF("[HID] DualSense Edge Feature report 0x70 received\n");
-                    dse_on_edge_detected();
-                    set_state(BT_HID_STATE_CONNECTED);
+                feature_cache_store(rid, data + 2, len - 2);
+                LOG_INF("[HID] Validated Feature report id=0x%02x body_len=%u\\n",
+                        rid, body_len);
+
+                if (event == CONTROLLER_MANAGER_EVENT_NEXT_REQUEST) {
+                    handshake_send_report(next_id);
+                } else if (event == CONTROLLER_MANAGER_EVENT_READY) {
+                    handshake_complete(event);
                 } else {
-                    handshake_send_next();
+                    handshake_abort("unexpected controller probe event");
                 }
             } else {
-                LOG_WRN("[HID] Feature DATA too short (len=%d); transaction remains pending\n",
+                LOG_WRN("[HID] Feature DATA too short (len=%d); transaction remains pending\\n",
                         len);
             }
         }
         break;
 
     default:
-        LOG_DBG("[HID] Control: trans=0x%x param=0x%x len=%d\n",
+        LOG_DBG("[HID] Control: trans=0x%x param=0x%x len=%d\\n",
                trans, param, len);
         break;
     }
