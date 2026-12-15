@@ -28,13 +28,27 @@ static void test_mismatched_data_does_not_advance_or_extend_deadline(void)
     assert(txn.requested_report_id == 0x05);
 }
 
-static void test_handshake_is_correlated_but_not_identity(void)
+static void test_handshake_status_is_report_specific(void)
 {
     feature_transaction_t txn;
     feature_txn_init(&txn);
+
     assert(feature_txn_begin(&txn, 0x70, 10, 0));
     assert(feature_txn_mark_sent(&txn, 0));
-    assert(feature_txn_on_handshake(&txn) == FEATURE_TXN_HANDSHAKE);
+    assert(feature_txn_on_handshake(&txn, 0x02, 0x02, 0x70) ==
+           FEATURE_TXN_HANDSHAKE_TOLERATED);
+    assert(!txn.pending);
+
+    assert(feature_txn_begin(&txn, 0x09, 10, 0));
+    assert(feature_txn_mark_sent(&txn, 1));
+    assert(feature_txn_on_handshake(&txn, 0x02, 0x02, 0x70) ==
+           FEATURE_TXN_HANDSHAKE_REJECTED);
+    assert(!txn.pending);
+
+    assert(feature_txn_begin(&txn, 0x70, 10, 0));
+    assert(feature_txn_mark_sent(&txn, 2));
+    assert(feature_txn_on_handshake(&txn, 0x0F, 0x02, 0x70) ==
+           FEATURE_TXN_HANDSHAKE_REJECTED);
     assert(!txn.pending);
 }
 
@@ -94,7 +108,7 @@ int main(void)
 {
     test_matching_data_completes();
     test_mismatched_data_does_not_advance_or_extend_deadline();
-    test_handshake_is_correlated_but_not_identity();
+    test_handshake_status_is_report_specific();
     test_timeout_retry_then_fail();
     test_send_failure_retry_budget();
     test_deadline_wraparound();
