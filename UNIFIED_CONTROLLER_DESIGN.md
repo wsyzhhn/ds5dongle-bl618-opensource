@@ -409,3 +409,17 @@ The persona dispatcher now enforces an explicit inactive boundary:
 - Host tests cover direct-switch rejection, active-backend replacement rejection, NONE gating, and a legal DS4 → NONE → DS5 handoff.
 
 This is a guardrail, not runtime persona integration. The USB lifecycle manager still does not own this handoff, and no DS4 UAC backend is registered by the firmware.
+
+
+### UAC backend drain is now part of the handoff contract — 2026-12-15
+
+The callback dispatcher now exposes task-context backend lifecycle hooks:
+
+- begin_quiesce() closes the selected backend's producer gate.
+- is_quiesced() must remain false until every submitted transfer has completed and the DMA buffers are no longer owned by the USB controller.
+- Selecting NONE is rejected until the active backend has been asked to quiesce and reports the drain barrier complete.
+- Selecting a different persona remains impossible until NONE has been reached.
+- The existing DS5 backend is wired to usb_audio_quiesce() / usb_audio_is_quiesced(). Its current tracked ISO OUT and mic IN completions are therefore the required drain witnesses.
+- Host tests model an in-flight transfer and prove that NONE cannot be selected until the backend reports the transfer retired.
+
+The DS4 backend does not exist in the integrated firmware yet. When ported, it must implement these hooks using the DS4 core's endpoint-cancel/settled witnesses; it must not report quiesced merely because stream flags were cleared. The higher-level USB persona lifecycle manager still needs to call these dispatcher hooks in its teardown sequence.
