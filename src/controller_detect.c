@@ -37,3 +37,32 @@ enum controller_type controller_detect_input_report(const uint8_t *data,
 
     return CONTROLLER_TYPE_UNKNOWN;
 }
+
+void controller_detect_reset(struct controller_detect_state *state)
+{
+    if (state != 0)
+        state->type = CONTROLLER_TYPE_UNKNOWN;
+}
+
+enum controller_type controller_detect_observe(
+    struct controller_detect_state *state,
+    const uint8_t *data,
+    uint16_t len)
+{
+    enum controller_type observed;
+
+    if (state == 0)
+        return CONTROLLER_TYPE_UNKNOWN;
+
+    observed = controller_detect_input_report(data, len);
+    if (observed == CONTROLLER_TYPE_UNKNOWN)
+        return CONTROLLER_TYPE_UNKNOWN;
+
+    if (state->type == CONTROLLER_TYPE_UNKNOWN) {
+        state->type = observed;
+        return observed;
+    }
+
+    /* Never switch a live USB persona based on a contradictory packet. */
+    return state->type == observed ? state->type : CONTROLLER_TYPE_UNKNOWN;
+}
