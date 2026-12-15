@@ -19,10 +19,17 @@ jobs:
             -o /tmp/test_ds4_protocol
       - name: Run DS4 protocol tests
         run: /tmp/test_ds4_protocol
-      - name: Build feature transaction tests\n        run: |\n          cc -std=c11 -Wall -Wextra -Werror -Isrc \\\n            tests/test_feature_transaction.c src/feature_transaction.c \\\n            -o /tmp/test_feature_transaction\n      - name: Run feature transaction tests\n        run: /tmp/test_feature_transaction\n      - name: Build controller detection tests
+      - name: Build controller detection tests
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Isrc \
             tests/test_controller_detect.c src/controller_detect.c \
             -o /tmp/test_controller_detect
       - name: Run controller detection tests
         run: /tmp/test_controller_detect
+      - name: Build feature transaction tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Isrc \
+            tests/test_feature_transaction.c src/feature_transaction.c \
+            -o /tmp/test_feature_transaction
+      - name: Run feature transaction tests
+        run: /tmp/test_feature_transaction
