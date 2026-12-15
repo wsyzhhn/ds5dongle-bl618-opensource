@@ -397,10 +397,16 @@ static void ds5_uac_close(uint8_t busid, uint8_t intf)
     }
 }
 
+static volatile int ds5_mic_volume_db;
+static volatile bool ds5_mic_muted;
+
 static void ds5_uac_set_volume(uint8_t busid, uint8_t ep, uint8_t ch, int volume_db)
 {
     (void)busid; (void)ch;
     if (ep == USB_AUDIO_MIC_EP_IN) {
+        /* DS5 mic controls do not alter the Bluetooth capture stream, but
+         * GET_CUR must echo the host-accepted value. */
+        ds5_mic_volume_db = volume_db;
         LOG_INF("[AUDIO] Mic volume %d dB (ignored)\n", volume_db);
         return;
     }
@@ -417,11 +423,36 @@ static void ds5_uac_set_mute(uint8_t busid, uint8_t ep, uint8_t ch, bool mute)
 {
     (void)busid; (void)ch;
     if (ep == USB_AUDIO_MIC_EP_IN) {
+        ds5_mic_muted = mute;
         LOG_INF("[AUDIO] Mic mute %d (ignored)\n", mute);
         return;
     }
     state_mgr_set_mute(mute);
     LOG_INF("[AUDIO] Mute = %d\n", mute);
+}
+
+static int ds5_uac_get_volume(uint8_t busid, uint8_t ep, uint8_t ch)
+{
+    (void)busid; (void)ch;
+    if (ep == USB_AUDIO_MIC_EP_IN)
+        return ds5_mic_volume_db;
+
+    uint8_t state[SET_STATE_SIZE];
+    state_mgr_get(state, sizeof(state));
+    uint8_t raw = (ep == USB_AUDIO_EP_OUT) ? state[5] : state[4];
+    /* Inverse of SET_CUR's [-100, 0] dB -> [0, 127] mapping. */
+    return ((int)raw * 100 + 63) / 127 - 100;
+}
+
+static bool ds5_uac_get_mute(uint8_t busid, uint8_t ep, uint8_t ch)
+{
+    (void)busid; (void)ch;
+    if (ep == USB_AUDIO_MIC_EP_IN)
+        return ds5_mic_muted;
+
+    uint8_t state[SET_STATE_SIZE];
+    state_mgr_get(state, sizeof(state));
+    return (state[9] & 0x60u) != 0;
 }
 
 static uint32_t ds5_uac_get_sampling_freq(uint8_t busid, uint8_t ep)
@@ -438,6 +469,8 @@ static const usb_uac_backend_ops_t ds5_uac_ops = {
     .close = ds5_uac_close,
     .set_volume = ds5_uac_set_volume,
     .set_mute = ds5_uac_set_mute,
+    .get_volume = ds5_uac_get_volume,
+    .get_mute = ds5_uac_get_mute,
     .get_sampling_freq = ds5_uac_get_sampling_freq,
     .quiesce = usb_audio_quiesce,
     .is_quiesced = usb_audio_is_quiesced,
@@ -454,6 +487,12 @@ void usbd_audio_set_volume(uint8_t busid, uint8_t ep, uint8_t ch, int volume_db)
 
 void usbd_audio_set_mute(uint8_t busid, uint8_t ep, uint8_t ch, bool mute)
 { usb_uac_dispatch_set_mute(busid, ep, ch, mute); }
+
+int usbd_audio_get_volume(uint8_t busid, uint8_t ep, uint8_t ch)
+{ return usb_uac_dispatch_get_volume(busid, ep, ch); }
+
+bool usbd_audio_get_mute(uint8_t busid, uint8_t ep, uint8_t ch)
+{ return usb_uac_dispatch_get_mute(busid, ep, ch); }
 
 uint32_t usbd_audio_get_sampling_freq(uint8_t busid, uint8_t ep)
 { return usb_uac_dispatch_get_sampling_freq(busid, ep); }
