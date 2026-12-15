@@ -78,6 +78,7 @@ static void test_calibration_reorder(void)
 
 int main(void)
 {
+    assert(DS4_USB_OUTPUT_PAYLOAD_SIZE == 31);
     test_output_report();
     test_neutral_input();
     test_calibration_reorder();
