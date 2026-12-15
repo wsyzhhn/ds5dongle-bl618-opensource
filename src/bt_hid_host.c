@@ -223,6 +223,8 @@ static struct {
     struct bt_l2cap_br_chan intr_chan;
     volatile bool ctrl_connected;
     volatile bool intr_connected;
+    /* R04 channel incarnation: invalidates captured CID/MTU across reopen. */
+    volatile uint32_t intr_gen;
     volatile bool ctrl_accepting;
     volatile bool intr_accepting;
     bool hid_service_found;
@@ -271,6 +273,8 @@ static controller_manager_t controller_manager;
 
 static bool first_intr_logged = false;
 static bool first_output_logged = false;
+volatile uint32_t g_bt_tx_pool_empty = 0;
+volatile uint32_t g_bt_tx_send_err = 0;
 
 /* ---------- Application-level TX FIFO (CAN_SEND_NOW equivalent) ----------
  *
@@ -284,72 +288,710 @@ static bool first_output_logged = false;
  *
  * This ensures only ONE packet is in-flight in the BT stack at any time,
  * preventing net_buf pool exhaustion and HCI credit starvation.
+ *
+ * R04 ownership model — one writer per item, no blocking anywhere, and no
+ * BT TX work in any latency-critical context:
+ *
+ *   producers (bt_task keepalive, micfeed/audio task, usb_task, primer):
+ *       write one FIFO slot + app_tx_tail under APP_TX_LOCK(), then request
+ *       the TX service (app_tx_kick()). They never allocate a net_buf, never
+ *       submit and never block. The 1 ms mic feed therefore cannot be
+ *       stalled by an empty controller TX pool. When the ring is full a
+ *       producer drops the oldest frame (advances head) under the same lock;
+ *       that is the only head move outside the send path.
+ *   TX service task ("bttx", priority below bt/audio/USB):
+ *       the ONLY context that allocates the net_buf and calls the L2CAP send
+ *       path. It keeps at most one packet in the stack (app_tx_inflight) and
+ *       owns every head move of the send path. It never runs in a producer,
+ *       in the BT workqueue or in an L2CAP callback.
+ *   TX-complete callback (BT tx-complete workqueue task):
+ *       publishes completion (app_tx_done) only if the token it was called
+ *       with equals the token of the submit currently in flight, then wakes
+ *       the service task. It never submits and never waits, so a completion
+ *       belonging to a previous connection — or to an earlier submit —
+ *       cannot release the newer one.
+ *   reset (disconnect / force-disconnect / switch / drop-stale):
+ *       under the same lock, bumps app_tx_epoch, clears head/tail/inflight
+ *       and detaches hid_ctx.conn; the released reference is unref'd after
+ *       the lock is dropped. A pump that observed the old epoch re-validates
+ *       before submitting and aborts, so a frame from the old session is
+ *       never sent on the new one.
+ *
+ * The submit path holds a bt_conn reference for the duration of the send and
+ * re-validates under the lock that this reference is still the current
+ * connection and that the epoch did not move, so a disconnect between
+ * validation and submit cannot make it send through a stale/NULL channel.
+ * Tokens reject stale completions; they are not a lifetime guard.
+ *
+ * R04 hand-off protocol — validation and enqueue are one atomic step.
+ * Holding the ACL reference keeps the connection object alive, but it does
+ * not keep an L2CAP channel instance from being torn down and its CID
+ * reassigned on that same ACL. The old shape therefore reopened the very
+ * window it was trying to close: the last generation check ran, the lock was
+ * dropped, and a potentially blocking submit (bounded TX-context wait inside
+ * bt_conn_send_cb()) ran afterwards; an interrupt-channel disconnect/
+ * reconnect landing in that gap retargeted the captured old CID. Re-checking
+ * immediately before the same blocking call would only narrow the window.
+ *
+ * The protocol removes the window instead of narrowing it:
+ *   1. Everything that can wait (net_buf_alloc, net_buf_reserve) happens
+ *      BEFORE the final check.
+ *   2. APP_TX_LOCK() (interrupt mask; no ISR, no other task, no BT RX or
+ *      workqueue context can run) covers the frame-identity/session/CID/MTU/
+ *      generation validation, the payload copy AND the hand-off itself.
+ *   3. The hand-off is bt_l2cap_br_chan_send_handoff(), which cannot block:
+ *      it takes its TX context with K_NO_WAIT and appends to conn->tx_queue
+ *      with a ZERO tick timeout (-ENOBUFS when the queue is full, buffer
+ *      consumed). There is no blocking operation left between the last check
+ *      and the enqueue.
+ *   4. That same call re-resolves the captured CID to a channel object on the
+ *      connection and refuses it unless it is the exact channel instance the
+ *      app captured (and its TX CID still matches). A retired CID that was
+ *      unassigned or reassigned to another channel can therefore never
+ *      receive the PDU. The SDK has no per-channel generation (callers own
+ *      their channel objects and may reuse them for a new connection), so
+ *      the incarnation counter lives with the owner: intr_gen.
+ *   5. If the generation moved, the frame is dropped by identity and counted
+ *      (g_bt_tx_stale_meta) before any buffer is handed over.
+ *
+ * R04 frame identity: an index is a storage location, never a frame. Each
+ * enqueue stamps the slot with a monotonic `frame_id` and the submit captures
+ * id + length + CID + MTU + interrupt-channel generation + session (conn and
+ * epoch) in one window, then re-validates all of them together with the
+ * payload copy after allocating the net_buf. A recycled slot differs in id
+ * (and usually length), so it can no longer be sent with the previous frame's
+ * length; a disconnect/reconnect of the interrupt channel on the same ACL
+ * keeps conn and epoch but moves the generation (and the CID/MTU), so a
+ * captured channel is likewise refused. Drop/retire decisions are taken by
+ * id, and the retry budget is keyed by id, so no path can act on a frame it
+ * did not observe. Rejects are counted per class:
+ *   g_bt_tx_stale_frame  slot recycled (id mismatch)
+ *   g_bt_tx_stale_conn   session changed (conn/epoch/intr_connected)
+ *   g_bt_tx_stale_meta   channel changed (CID/MTU/generation/length, or the
+ *                        SDK refusing the captured CID at hand-off)
+ *   g_bt_tx_oversize     frame cannot fit the (current) channel MTU
+ *
+ * app_tx_head only advances on a successful hand-off (or an explicit drop).
+ * The old code advanced head provisionally and rolled it back on failure,
+ * which erased the whole queue when a producer refilled the last slot before
+ * the rollback.
+ *
+ * APP_TX_LOCK() is a short FreeRTOS critical section (interrupt mask). It is
+ * never held across net_buf_alloc(), a log call or anything else that can
+ * block; it IS held across the non-blocking L2CAP hand-off (a header push, a
+ * zero-timeout queue append and a semaphore give), which is what makes the
+ * last validation and the enqueue indivisible. All writers are task context
+ * (producers are FreeRTOS tasks, the completion runs in the BT workqueue
+ * task); counters use __atomic so reads stay consistent if a caller ever moves
+ * into an ISR.
  */
-#define APP_TX_DEPTH    10
-#define APP_TX_DATA_SZ  80   /* 1 HID header + 79 bytes (DS4 0x11 / DS5 0x31) */
+#define APP_TX_DEPTH      10
+/* One slot carries the HID transport byte plus a full L2CAP SDU, so every
+ * report the interrupt channel can carry fits a slot. That removes the old
+ * "direct" path, which allocated and submitted from the producer context. */
+#define APP_TX_DATA_SZ    (L2CAP_BR_MTU)   /* 672 = 1 HID hdr + 671 payload */
+/* Consecutive *hard* failures for the frame at the head before it is dropped.
+ * Bounded so a permanently broken link cannot spin the queue. Pool-empty and
+ * would-block outcomes do not consume this budget (see app_tx_fail()). */
+#define APP_TX_RETRY_MAX  4
+#define APP_TX_SLOT_NONE  0xFF
+/* Service task wake period: backstop for retrying a would-blocked frame and
+ * for retiring a submit the controller never completed. */
+#define APP_TX_SERVICE_TICK_MS  10
+/* Service task: below bt (MAX-3) and audio, so it never delays them; above
+ * led/log so a queued report drains promptly when the higher tasks sleep.
+ *
+ * R11: 512 words (2 KB) is a conservative configuration value, not a measured
+ * margin — raised from 320 words (1.25 KB) and to be confirmed with
+ * main_log_stack_watermarks() on hardware (same convention as the micfeed
+ * task stack in main.c). The priority is unchanged. */
+#define APP_TX_TASK_STACK_WORDS 512
+#define APP_TX_TASK_PRIORITY    (tskIDLE_PRIORITY + 3)
+
+#define APP_TX_LOCK()     taskENTER_CRITICAL()
+#define APP_TX_UNLOCK()   taskEXIT_CRITICAL()
 
 static uint8_t  app_tx_buf[APP_TX_DEPTH][APP_TX_DATA_SZ];
 static uint16_t app_tx_len[APP_TX_DEPTH];
-static volatile uint8_t  app_tx_head = 0;   /* next slot to consume */
+
+/* Frame identity (R04). A slot index is a *storage location*, not a frame:
+ * the ring wraps, and a higher-priority producer may refill a slot that a
+ * submit has already picked. Every enqueue therefore stamps the slot with a
+ * monotonic, never-zero `frame_id`; the submit captures the id together with
+ * the length/CID/MTU/session it was read with and re-validates the id at the
+ * commit point. An index match alone is not identity: a recycled slot keeps
+ * its index but carries a different id (and a different length). A dropped
+ * frame publishes id 0, which no submit ever captures. */
+static uint32_t app_tx_frame_id[APP_TX_DEPTH];
+static uint32_t app_tx_frame_next = 0;   /* monotonic, never 0 */
+
+/* Ring + in-flight state: guarded by APP_TX_LOCK(). */
+static volatile uint8_t  app_tx_head = 0;   /* oldest frame, not yet accepted */
 static volatile uint8_t  app_tx_tail = 0;   /* next slot to fill */
-static volatile bool     app_tx_busy = false; /* true: one packet is in HCI */
+static volatile bool     app_tx_inflight = false; /* one submit owns the chan */
+static volatile uint8_t  app_tx_inflight_slot = APP_TX_SLOT_NONE;
+static volatile bool     app_tx_done = false;     /* controller ACKed inflight */
+static volatile uint32_t app_tx_token = 0;        /* token of that submit */
+static volatile uint32_t app_tx_token_next = 0;   /* monotonic, never 0 */
+static volatile uint32_t app_tx_epoch = 0;        /* bumped on every reset */
+/* Retry budget, owned by the frame identity in app_tx_retry_id (0 = none).
+ * Keyed by frame id, not by slot, so a recycled ring slot can never inherit
+ * another frame's budget. Reset only on a successful hand-off or when the
+ * frame at the head changes. */
+static volatile uint8_t  app_tx_retry = 0;        /* failed attempts, head */
+static volatile uint32_t app_tx_retry_id = 0;
+static volatile TickType_t app_tx_inflight_since = 0; /* when it was submitted */
+
+/* TX service wake-up. Never given with a timeout and never taken by a
+ * producer, so it cannot block a producer either. */
+static SemaphoreHandle_t app_tx_wake;
+static TaskHandle_t      app_tx_task_handle;
+
+/* A submit that the controller never completes (broken ACL, dropped
+ * num_completed_packets event) must not hold the queue forever. Retired by
+ * the service task; a late completion for the retired token is then counted
+ * as stale and ignored. */
+#define APP_TX_INFLIGHT_TIMEOUT_MS  500
+
+/* R04 counters. Non-static so the diagnostics lane can export them; updated
+ * with atomics because producers live in several task contexts. */
+volatile uint32_t g_bt_tx_submitted   = 0; /* packets handed to L2CAP */
+volatile uint32_t g_bt_tx_stale_done  = 0; /* completions for an older token */
+volatile uint32_t g_bt_tx_retry       = 0; /* hard failures retried */
+volatile uint32_t g_bt_tx_retry_drop  = 0; /* frames dropped, retry exhausted */
+volatile uint32_t g_bt_tx_drop_full   = 0; /* frames dropped, FIFO full */
+volatile uint32_t g_bt_tx_direct_drop = 0; /* report larger than a slot */
+volatile uint32_t g_bt_tx_inflight_timeout = 0; /* submits retired on timeout */
+volatile uint32_t g_bt_tx_would_block = 0; /* pool empty / send would block */
+volatile uint32_t g_bt_tx_stale_conn  = 0; /* session changed before submit */
+/* Frame-identity reject classes (R04). */
+volatile uint32_t g_bt_tx_stale_frame = 0; /* slot recycled: frame_id mismatch */
+volatile uint32_t g_bt_tx_stale_meta  = 0; /* CID/MTU/channel generation moved */
+volatile uint32_t g_bt_tx_oversize    = 0; /* frame dropped: len > channel MTU */
+/* Control-channel (feature/handshake) send attempts that failed or were
+ * refused: includes the pre-hand-off session/MTU rejection (buffer released
+ * by hid_ctrl_send()), every hand-off error (buffer consumed by the stack),
+ * and the pre-hand-off HID TX-pool exhaustion in the control helpers (nothing
+ * allocated, nothing to release). The retryable would-block below is included
+ * as well. */
+volatile uint32_t g_bt_ctrl_send_err  = 0;
+/* Subset of g_bt_ctrl_send_err: the "not accepted, retry later" class, i.e.
+ * -ENOBUFS from the non-blocking control hand-off (TX queue full or no TX
+ * context) and net_buf_alloc(&hid_tx_pool, K_NO_WAIT) returning NULL in
+ * bt_hid_host_get_feature()/set_feature()/set_feature_crc(). hid_ctrl_send()
+ * reports -ENOBUFS to callers as BT_HID_SEND_WOULD_BLOCK and the buffer is
+ * consumed; on pool exhaustion there was never a buffer to consume. Either
+ * way the caller (or the handshake tick) re-sends with a fresh PDU. */
+volatile uint32_t g_bt_ctrl_would_block = 0;
+
+#define APP_TX_CNT_INC(c) \
+    __atomic_add_fetch((volatile uint32_t *)&(c), 1U, __ATOMIC_RELAXED)
+
+/* Interrupt-channel generation. Written from BT RX/state-callback context,
+ * read from the TX service task, so both sides use atomics. The value is
+ * only ever compared for equality, never ordered against the payload. */
+static inline uint32_t intr_gen_load(void)
+{
+    return __atomic_load_n(&hid_ctx.intr_gen, __ATOMIC_RELAXED);
+}
+
+static inline void intr_gen_bump(void)
+{
+    __atomic_add_fetch(&hid_ctx.intr_gen, 1U, __ATOMIC_RELAXED);
+}
 
 /* bt_conn_tx_cb_t: SDK declaration from conn_internal.h */
-static void hid_tx_drain_one(void);  /* forward declaration */
+static void app_tx_kick(void);
+static void app_tx_fifo_reset(void);
+static void app_tx_service(void);
+static void app_tx_task(void *arg);
+
+/* BR/EDR verified hand-off from l2cap_br.c (R04).
+ *
+ * Same consumption rule as bt_l2cap_br_chan_send() — `buf` is consumed on
+ * every return except a NULL buffer — but the call never waits: the TX context
+ * is probed with K_NO_WAIT and the ACL TX queue is appended to with a zero
+ * tick timeout, so a full queue is reported as -ENOBUFS instead of waited on.
+ * Before queueing it re-checks that the channel is
+ * still bound to the live ACL *and* that the captured CID still resolves to
+ * this exact channel object, so a CID that was retired and reassigned during
+ * the submit cannot receive the PDU.
+ *
+ * This is the only path the TX service task uses: it validates the frame and
+ * calls this in the same non-preemptible window (APP_TX_LOCK), so there is no
+ * blocking step between the last generation check and the enqueue. The
+ * control-channel path uses it the same way: final session/channel validation,
+ * live-CID capture and the enqueue all happen in one APP_TX_LOCK() window, and
+ * the enqueue below is zero-timeout, so it cannot wait there either. */
+extern int bt_l2cap_br_chan_send_handoff(struct bt_l2cap_chan *chan,
+                                         uint16_t cid, struct net_buf *buf,
+                                         bt_conn_tx_cb_t cb, void *user_data);
 
 static void on_hid_output_sent(struct bt_conn *conn, void *user_data)
 {
-    /* HCI controller acknowledged the previous packet — equivalent to
-     * BTstack's L2CAP_EVENT_CAN_SEND_NOW: mark idle then drain next. */
-    app_tx_busy = false;
-    hid_tx_drain_one();
+    /* HCI controller acknowledged the single packet in flight. Publish the
+     * completion and wake the TX service task; this context never submits and
+     * never waits (it is the BT workqueue, which also frees TX contexts).
+     * Callback context: counters only, no printf. */
+    (void)conn;
+
+    uint32_t token = (uint32_t)(uintptr_t)user_data;
+    bool mine = false;
+
+    APP_TX_LOCK();
+    if (app_tx_inflight && token != 0 && token == app_tx_token) {
+        app_tx_done = true;      /* the service task clears the claim */
+        mine = true;
+    }
+    APP_TX_UNLOCK();
+
+    if (!mine) {
+        /* Completion from a previous connection or an earlier submit: it
+         * must not release the packet that is in flight now. */
+        APP_TX_CNT_INC(g_bt_tx_stale_done);
+        return;
+    }
+
+    app_tx_kick();
 }
 
-static void hid_tx_drain_one(void)
+/* Advance head past `slot` unless it was already dropped/consumed, and
+ * retire that slot's frame identity in the same step (id 0 = "no frame
+ * here"). Caller holds APP_TX_LOCK(). The send path moves head here (and on
+ * an explicit drop) only; a producer advances head solely to discard the
+ * oldest frame when the ring is full. */
+static void app_tx_head_advance_locked(uint8_t slot)
 {
-    if (app_tx_busy)
+    if (slot != APP_TX_SLOT_NONE && app_tx_head == slot &&
+        app_tx_head != app_tx_tail) {
+        app_tx_frame_id[slot] = 0;
+        app_tx_head = (uint8_t)((app_tx_head + 1) % APP_TX_DEPTH);
+    }
+}
+
+/* Consume the in-flight submit when the controller acknowledged it and
+ * release the claim. Returns true when the service task may submit again.
+ * Head advances here — never on submit — so a frame that was not accepted
+ * stays queued. */
+static bool app_tx_consume_done(void)
+{
+    bool ready;
+
+    APP_TX_LOCK();
+    if (!app_tx_inflight) {
+        ready = true;
+    } else if (app_tx_done) {
+        app_tx_head_advance_locked(app_tx_inflight_slot);
+        app_tx_inflight = false;
+        app_tx_inflight_slot = APP_TX_SLOT_NONE;
+        app_tx_done = false;
+        app_tx_token = 0;
+        app_tx_retry = 0;                 /* budget belonged to the frame */
+        app_tx_retry_id = 0;
+        ready = true;
+    } else {
+        ready = false;                    /* still outstanding */
+    }
+    APP_TX_UNLOCK();
+    return ready;
+}
+
+/* Record one failed attempt for the frame that was just submitted and release
+ * the claim. `frame_id` identifies that exact frame: if the head has been
+ * recycled to another frame in the meantime, its budget is left alone instead
+ * of being charged for someone else's failure.
+ * `would_block` (net_buf pool empty / controller TX context exhausted) keeps
+ * the frame and does NOT touch the retry budget; a hard send error does, and
+ * the frame is dropped once APP_TX_RETRY_MAX hard failures pile up so the
+ * queue can never be wedged behind an unsendable frame. */
+static void app_tx_fail(uint32_t token, uint32_t frame_id, bool would_block)
+{
+    bool dropped = false;
+
+    APP_TX_LOCK();
+    if (app_tx_inflight && app_tx_token == token) {
+        app_tx_inflight = false;
+        app_tx_inflight_slot = APP_TX_SLOT_NONE;
+        app_tx_done = false;
+        app_tx_token = 0;
+
+        if (!would_block && app_tx_head != app_tx_tail &&
+            app_tx_frame_id[app_tx_head] == frame_id) {
+            if (app_tx_retry_id != frame_id) {
+                app_tx_retry = 0;          /* counter follows this exact frame */
+                app_tx_retry_id = frame_id;
+            }
+            if (app_tx_retry < 0xFF)
+                app_tx_retry++;
+            if (app_tx_retry >= APP_TX_RETRY_MAX) {
+                if (app_tx_head != app_tx_tail) {
+                    app_tx_head_advance_locked(app_tx_head);
+                    dropped = true;
+                }
+                app_tx_retry = 0;
+                app_tx_retry_id = 0;
+            }
+        }
+    }
+    APP_TX_UNLOCK();
+
+    if (would_block) {
+        APP_TX_CNT_INC(g_bt_tx_would_block);
         return;
-    if (app_tx_head == app_tx_tail)
-        return;  /* FIFO empty */
-    if (!hid_ctx.intr_connected || !hid_ctx.conn)
-        return;
+    }
 
-    app_tx_busy = true;
+    APP_TX_CNT_INC(g_bt_tx_send_err);
+    if (dropped)
+        APP_TX_CNT_INC(g_bt_tx_retry_drop);
+    else
+        APP_TX_CNT_INC(g_bt_tx_retry);
+}
 
-    uint8_t idx = app_tx_head;
-    app_tx_head = (app_tx_head + 1) % APP_TX_DEPTH;
+/* Submit the frame at the head. Returns true when a packet was handed to
+ * L2CAP (the caller may continue), false when it stopped (empty / one in
+ * flight / would-block / failure). Service task context only.
+ *
+ * Identity rule (R04): a ring index is only a storage location.
+ * Everything the frame is made of — frame_id, length, payload, session (conn +
+ * epoch) and channel state (CID + MTU + generation) — is captured in ONE lock
+ * window, and re-validated in ONE lock window after the net_buf allocation,
+ * together with the payload copy and the non-blocking L2CAP hand-off. Any
+ * mismatch aborts without submitting and without touching a frame that the
+ * ring may have recycled meanwhile. Because the hand-off is inside that same
+ * window and cannot wait, no channel teardown/reconnect can land between the
+ * last generation check and the enqueue. */
+static bool app_tx_submit_head(void)
+{
+    struct bt_conn *conn;
+    struct net_buf *buf;
+    uint8_t  idx;
+    uint16_t len, cid, mtu;
+    uint32_t epoch, fid, gen, token;
+    bool     stale_session = false;
+    bool     stale_frame = false;
+    bool     stale_meta = false;
+    bool     oversize = false;
+    bool     handoff = false;
+    int      err = 0;
 
-    struct net_buf *buf = net_buf_alloc(&hid_tx_pool, K_NO_WAIT);
+    /* Validate the session and pin the connection for the whole submit. The
+     * reference is what keeps the connection slot from being recycled while
+     * this frame is on its way into the stack. */
+    APP_TX_LOCK();
+    if (app_tx_inflight || app_tx_head == app_tx_tail) {
+        APP_TX_UNLOCK();
+        return false;
+    }
+    conn = hid_ctx.conn;
+    if (!conn || !hid_ctx.intr_connected ||
+        hid_ctx.intr_chan.chan.conn != conn ||
+        hid_ctx.intr_chan.tx.cid == 0) {
+        APP_TX_UNLOCK();
+        return false;   /* no session: keep the frames, reset clears them */
+    }
+    idx   = app_tx_head;
+    len   = app_tx_len[idx];
+    fid   = app_tx_frame_id[idx];
+    cid   = hid_ctx.intr_chan.tx.cid;
+    mtu   = hid_ctx.intr_chan.tx.mtu;
+    if (mtu == 0)                   /* not negotiated: the configured MTU */
+        mtu = L2CAP_BR_MTU;
+    epoch = app_tx_epoch;
+    gen   = intr_gen_load();
+    /* Take the connection reference before any early return below: every path
+     * that leaves this lock window must release exactly the reference it took,
+     * including the (unreachable) zero-id branch. */
+    bt_conn_ref(conn);
+    if (fid == 0) {
+        /* A queued slot must always carry a published identity; treating a
+         * head without one as unsendable (instead of sending whatever bytes
+         * happen to be there) keeps a latch bug from becoming a bad report. */
+        app_tx_head_advance_locked(idx);
+        APP_TX_UNLOCK();
+        bt_conn_unref(conn);
+        APP_TX_CNT_INC(g_bt_tx_stale_frame);
+        return false;
+    }
+    APP_TX_UNLOCK();
+
+    if (len > mtu) {
+        /* Cannot ever fit this channel: drop instead of burning the retry
+         * budget on a send that is guaranteed to return -EMSGSIZE. Retire by
+         * identity: if the slot already carries another frame, that frame is
+         * not ours to drop. */
+        APP_TX_LOCK();
+        if (app_tx_head == idx && app_tx_frame_id[idx] == fid)
+            app_tx_head_advance_locked(idx);
+        APP_TX_UNLOCK();
+        bt_conn_unref(conn);
+        APP_TX_CNT_INC(g_bt_tx_oversize);
+        APP_TX_CNT_INC(g_bt_tx_retry_drop);
+        return false;
+    }
+
+    buf = net_buf_alloc(&hid_tx_pool, K_NO_WAIT);
     if (!buf) {
-        LOG_WRN("[HID] drain: pool empty, dropping frame (head=%u tail=%u)\n",
-               app_tx_head, app_tx_tail);
-        app_tx_busy = false;
+        /* Pool exhausted is a would-block, not a frame failure: keep the
+         * frame, keep the budget, retry on the next service tick. */
+        bt_conn_unref(conn);
+        APP_TX_CNT_INC(g_bt_tx_pool_empty);
+        APP_TX_CNT_INC(g_bt_tx_would_block);
+        return false;
+    }
+    net_buf_reserve(buf, BT_L2CAP_CHAN_SEND_RESERVE);
+
+    /* Re-validate under the lock: a disconnect (or a new connection) may
+     * have happened while the buffer was being allocated, and the interrupt
+     * channel may have been torn down and reopened on the same ACL (same
+     * conn, same epoch, new CID/MTU). The payload copy also stays inside the
+     * lock so a producer can never tear the frame. */
+    APP_TX_LOCK();
+    {
+        uint16_t cur_mtu = hid_ctx.intr_chan.tx.mtu;
+
+        if (cur_mtu == 0)
+            cur_mtu = L2CAP_BR_MTU;
+
+        if (app_tx_inflight || app_tx_head != idx ||
+            app_tx_frame_id[idx] != fid) {
+            /* Slot recycled / claim taken: this is no longer our frame. */
+            stale_frame = true;
+        } else if (app_tx_epoch != epoch || hid_ctx.conn != conn ||
+                   !hid_ctx.intr_connected ||
+                   hid_ctx.intr_chan.chan.conn != conn) {
+            stale_session = true;
+        } else if (cid != hid_ctx.intr_chan.tx.cid ||
+                   hid_ctx.intr_chan.tx.cid == 0 ||
+                   mtu != cur_mtu || gen != intr_gen_load()) {
+            /* Same ACL, different channel: the captured CID/MTU belong to a
+             * channel instance that no longer exists. */
+            stale_meta = true;
+        } else if (app_tx_len[idx] != len) {
+            /* Identity matched but the length moved: reject rather than
+             * fabricate a frame out of two different publishes. */
+            stale_meta = true;
+        } else if (len > cur_mtu) {
+            /* MTU shrank while the buffer was being allocated. */
+            oversize = true;
+        } else {
+            net_buf_add_mem(buf, app_tx_buf[idx], len);
+            token = ++app_tx_token_next;
+            if (token == 0)         /* 0 is reserved for "no submit" */
+                token = ++app_tx_token_next;
+            app_tx_token = token;
+            app_tx_inflight = true;
+            app_tx_inflight_slot = idx;
+            app_tx_inflight_since = xTaskGetTickCount();
+            app_tx_done = false;
+            if (app_tx_retry_id != fid) {
+                app_tx_retry = 0;   /* counter follows this exact frame */
+                app_tx_retry_id = fid;
+            }
+
+            /* R04 hand-off protocol: the enqueue happens HERE, in the same
+             * non-preemptible window as the validation above, and the call is
+             * guaranteed not to wait (K_NO_WAIT TX context, zero-timeout
+             * queue append -> -ENOBUFS). There is therefore no blocking step
+             * between the last generation/CID check and the moment the PDU is
+             * queued; a channel disconnect/reconnect cannot be interleaved.
+             * The SDK side additionally re-resolves `cid` to this exact
+             * channel object before queueing, which rejects a
+             * retired/reassigned CID on its own. The buffer is owned by the
+             * stack from here on, whatever the return value. */
+            err = bt_l2cap_br_chan_send_handoff(&hid_ctx.intr_chan.chan,
+                                                cid, buf, on_hid_output_sent,
+                                                (void *)(uintptr_t)token);
+            handoff = true;
+        }
+    }
+    APP_TX_UNLOCK();
+
+    if (oversize) {
+        APP_TX_LOCK();
+        if (app_tx_head == idx && app_tx_frame_id[idx] == fid)
+            app_tx_head_advance_locked(idx);
+        APP_TX_UNLOCK();
+        net_buf_unref(buf);
+        bt_conn_unref(conn);
+        APP_TX_CNT_INC(g_bt_tx_oversize);
+        APP_TX_CNT_INC(g_bt_tx_retry_drop);
+        return false;
+    }
+
+    if (stale_frame || stale_session || stale_meta) {
+        net_buf_unref(buf);
+        bt_conn_unref(conn);
+        /* One counter per reject class: a recycled slot, a changed session
+         * and a changed channel are different faults. */
+        if (stale_frame)
+            APP_TX_CNT_INC(g_bt_tx_stale_frame);
+        if (stale_session)
+            APP_TX_CNT_INC(g_bt_tx_stale_conn);
+        if (stale_meta)
+            APP_TX_CNT_INC(g_bt_tx_stale_meta);
+        return false;
+    }
+
+    if (!handoff) {
+        /* Defensive: every accepted frame takes the hand-off branch above. */
+        net_buf_unref(buf);
+        bt_conn_unref(conn);
+        return false;
+    }
+
+    /* From the hand-off return on, `buf` belongs to the stack: it was queued
+     * on success and already unref'd on every failure. */
+    bt_conn_unref(conn);            /* the stack holds its own ACL reference */
+
+    if (err < 0) {
+        if (err == -ENOTCONN) {
+            /* The SDK refused the captured CID: the channel instance it
+             * belongs to is gone (retired or rebound). Count it as the
+             * channel-identity rejection it is; the retry budget still
+             * bounds the frame. */
+            APP_TX_CNT_INC(g_bt_tx_stale_meta);
+        }
+        app_tx_fail(token, fid, err == -ENOBUFS);
+        return false;
+    }
+
+    APP_TX_CNT_INC(g_bt_tx_submitted);
+    /* app_tx_inflight stays true until the completion for this token is
+     * published (or the service task retires it on timeout). */
+    return true;
+}
+
+/* One pump iteration: absorb an acknowledged submit, then try the next frame. */
+static void app_tx_pump(void)
+{
+    for (unsigned i = 0; i <= APP_TX_DEPTH; i++) {
+        if (!app_tx_consume_done())
+            break;
+        if (!app_tx_submit_head())
+            break;
+    }
+}
+
+/* Request one run of the TX service. This is the only thing a producer (or
+ * the completion callback) is allowed to do with the send path: it wakes the
+ * service task and returns immediately, so no producer can ever block on
+ * net_buf/conn_tx allocation or on the L2CAP send. */
+static void app_tx_kick(void)
+{
+    if (app_tx_wake && app_tx_task_handle) {
+        /* Binary semaphore: coalesces repeated kicks, never blocks. */
+        xSemaphoreGive(app_tx_wake);
         return;
     }
 
-    net_buf_reserve(buf, BT_L2CAP_CHAN_SEND_RESERVE);
-    net_buf_add_mem(buf, app_tx_buf[idx], app_tx_len[idx]);
+    /* Degraded mode only (task creation failed at init): submit inline rather
+     * than leaving BT TX dead. Normal operation never reaches this. */
+    app_tx_service();
+}
 
-    /* bt_l2cap_br_chan_send_cb added to SDK l2cap_br.c */
-    extern int bt_l2cap_br_chan_send_cb(struct bt_l2cap_chan *chan,
-                                        struct net_buf *buf,
-                                        bt_conn_tx_cb_t cb, void *user_data);
-
-    int err = bt_l2cap_br_chan_send_cb(&hid_ctx.intr_chan.chan, buf,
-                                        on_hid_output_sent, NULL);
-    if (err < 0) {
-        /* The SDK BR send API consumes buf on every non-NULL return. */
-        LOG_ERR("[HID] drain: send err=%d\n", err);
-        app_tx_busy = false;
-    }
-    /* On success: app_tx_busy stays true until on_hid_output_sent fires */
+/* Clear the ring + in-flight state. Caller holds APP_TX_LOCK(). */
+static void app_tx_fifo_reset_locked(void)
+{
+    /* Invalidate everything in flight and bump the epoch. A submit that is
+     * currently between its two checks will see the new epoch and abort
+     * instead of sending an old-session frame on the new connection. */
+    app_tx_head = 0;
+    app_tx_tail = 0;
+    app_tx_inflight = false;
+    app_tx_inflight_slot = APP_TX_SLOT_NONE;
+    app_tx_done = false;
+    app_tx_token = 0;
+    app_tx_retry = 0;
+    app_tx_retry_id = 0;
+    /* Drop every frame identity: nothing queued now can be mistaken for a
+     * frame of the new session, even if the index range repeats. */
+    for (unsigned i = 0; i < APP_TX_DEPTH; i++)
+        app_tx_frame_id[i] = 0;
+    app_tx_epoch++;
+    intr_gen_bump();
 }
 
 static void app_tx_fifo_reset(void)
 {
-    app_tx_head = 0;
-    app_tx_tail = 0;
-    app_tx_busy = false;
+    APP_TX_LOCK();
+    app_tx_fifo_reset_locked();
+    APP_TX_UNLOCK();
+}
+
+/* Detach hid_ctx.conn from the TX session and clear the queue, atomically.
+ *
+ * The connection pointer is taken out of hid_ctx under the same lock the
+ * service task uses to validate+ref it, so a submit can never ref a
+ * connection this teardown is releasing. The unref happens after the lock is
+ * dropped (it can reach into the stack). With `expect` non-NULL the teardown
+ * only applies when that exact connection is still current (an old ACL
+ * teardown must not clear the new session's queue).
+ *
+ * Returns the released reference, or NULL when nothing was detached. */
+static struct bt_conn *app_tx_teardown(struct bt_conn *expect)
+{
+    struct bt_conn *conn;
+
+    APP_TX_LOCK();
+    conn = hid_ctx.conn;
+    if (expect && conn != expect) {
+        APP_TX_UNLOCK();
+        return NULL;
+    }
+    hid_ctx.conn = NULL;
+    hid_ctx.ctrl_connected = false;
+    hid_ctx.intr_connected = false;
+    app_tx_fifo_reset_locked();
+    APP_TX_UNLOCK();
+
+    return conn;
+}
+
+/* Service task body: backstop for retries after a would-block, retirement of
+ * a submit the controller never completed, and the actual drain. Without it,
+ * recovery would depend on some unrelated report arriving later. */
+static void app_tx_service(void)
+{
+    TickType_t now = xTaskGetTickCount();
+    bool retired = false;
+
+    APP_TX_LOCK();
+    if (app_tx_inflight && !app_tx_done &&
+        (TickType_t)(now - app_tx_inflight_since) >
+            pdMS_TO_TICKS(APP_TX_INFLIGHT_TIMEOUT_MS)) {
+        /* No completion arrived: free the slot so the queue can move on. If
+         * the packet completes later its token no longer matches and it is
+         * counted as stale instead of releasing a newer submit. */
+        app_tx_head_advance_locked(app_tx_inflight_slot);
+        app_tx_inflight = false;
+        app_tx_inflight_slot = APP_TX_SLOT_NONE;
+        app_tx_done = false;
+        app_tx_token = 0;
+        app_tx_retry = 0;
+        app_tx_retry_id = 0;
+        retired = true;
+    }
+    APP_TX_UNLOCK();
+
+    if (retired)
+        APP_TX_CNT_INC(g_bt_tx_inflight_timeout);
+
+    app_tx_pump();
+}
+
+/* R04: the single BT TX service. It is deliberately the only context that
+ * allocates a net_buf for output reports and submits them, and it runs below
+ * bt/audio/USB priority, so an exhausted controller pool can never block the
+ * 1 ms mic feed or the BT state machine. */
+static void app_tx_task(void *arg)
+{
+    (void)arg;
+
+    for (;;) {
+        (void)xSemaphoreTake(app_tx_wake,
+                             pdMS_TO_TICKS(APP_TX_SERVICE_TICK_MS));
+        app_tx_service();
+    }
 }
 
 static struct bt_br_discovery_result discovery_results[BT_MAX_DISCOVERED];
@@ -659,7 +1301,9 @@ static void l2cap_ctrl_connected(struct bt_l2cap_chan *chan)
     LOG_DBG("[HID-CB] l2cap_ctrl_connected ENTER chan=%p state=%d\n",
            chan, hid_ctx.state);
     hid_ctx.ctrl_accepting = false;
+    APP_TX_LOCK();
     hid_ctx.ctrl_connected = true;
+    APP_TX_UNLOCK();
 
     /* Only create outgoing interrupt channel if WE initiated the connection
      * (via inquiry → connect). For controller-initiated reconnects, the
@@ -682,7 +1326,10 @@ static void l2cap_intr_connected(struct bt_l2cap_chan *chan)
     LOG_DBG("[HID-CB] l2cap_intr_connected ENTER chan=%p state=%d\n",
            chan, hid_ctx.state);
     hid_ctx.intr_accepting = false;
+    APP_TX_LOCK();
     hid_ctx.intr_connected = true;
+    intr_gen_bump();
+    APP_TX_UNLOCK();
 
 
     /* DS5-specific output is deferred until the DS5 handshake completes. */
@@ -745,7 +1392,9 @@ static void l2cap_ctrl_disconnected(struct bt_l2cap_chan *chan)
     LOG_INF("[HID] Control channel disconnected (fallback_retry=%d conn=%p)\n",
            hid_ctx.fallback_retry, hid_ctx.conn);
     hid_ctx.ctrl_accepting = false;
+    APP_TX_LOCK();
     hid_ctx.ctrl_connected = false;
+    APP_TX_UNLOCK();
     feature_txn_cancel(&handshake_txn);
     controller_manager_reset(&controller_manager);
     if (!hid_ctx.intr_connected && hid_ctx.conn) {
@@ -758,7 +1407,10 @@ static void l2cap_intr_disconnected(struct bt_l2cap_chan *chan)
 {
     LOG_INF("[HID] Interrupt channel disconnected\n");
     hid_ctx.intr_accepting = false;
+    APP_TX_LOCK();
     hid_ctx.intr_connected = false;
+    intr_gen_bump();
+    APP_TX_UNLOCK();
     if (!hid_ctx.ctrl_connected && hid_ctx.conn) {
         set_state(BT_HID_STATE_DISCONNECTING);
         bt_conn_disconnect(hid_ctx.conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
@@ -1404,6 +2056,19 @@ int bt_hid_host_init(const struct bt_hid_host_config *config)
     }
     LOG_INF("[BT] Bluetooth fully initialized\n");
 
+    /* R04: all output reports are drained by one low-priority worker. */
+    if (!app_tx_wake)
+        app_tx_wake = xSemaphoreCreateBinary();
+    if (!app_tx_wake) {
+        LOG_ERR("[BT] TX service semaphore alloc failed — inline fallback\n");
+    } else if (!app_tx_task_handle) {
+        if (xTaskCreate(app_tx_task, "bttx", APP_TX_TASK_STACK_WORDS, NULL,
+                        APP_TX_TASK_PRIORITY, &app_tx_task_handle) != pdPASS) {
+            app_tx_task_handle = NULL;
+            LOG_ERR("[BT] TX service task create failed — inline fallback\n");
+        }
+    }
+
     /* Generate BD_ADDR from chip eFuse ID (boards often ship without
      * a pre-programmed BT MAC, resulting in 00:00:00:00:00:00).
      * Must be called AFTER bt_enable (HCI transport must be up). */
@@ -2025,11 +2690,7 @@ int bt_hid_host_send_output(const uint8_t *data, uint16_t len)
         !hid_ctx.intr_connected || !hid_ctx.conn || !data || len == 0)
         return -1;
 
-    /*
-     * Enforce the controller persona at the transport boundary. DS4_READY
-     * must never accept a DS5 0x31 report (including DS5 init variants), and
-     * a DS5 CONNECTED session must never accept a DS4 0x11 report.
-     */
+    /* Keep the DS4 and DS5 wire formats isolated at the transport boundary. */
     if (hid_ctx.state == BT_HID_STATE_DS4_READY &&
         (data[0] != DS4_BT_OUTPUT_REPORT_ID ||
          len != DS4_BT_OUTPUT_REPORT_SIZE))
@@ -2038,59 +2699,128 @@ int bt_hid_host_send_output(const uint8_t *data, uint16_t len)
         data[0] == DS4_BT_OUTPUT_REPORT_ID)
         return -1;
 
-    /* Route only complete game-output reports through the 10-deep FIFO:
-     *   DS4 0x11 (78 B) / DS5 0x31 (78 B)
-     *   DS5 init (142 B) and audio (547 B) remain on the direct path. */
-    bool is_game_output = (len <= APP_TX_DATA_SZ - 1) &&
-        ((data[0] == DS4_BT_OUTPUT_REPORT_ID &&
-          len == DS4_BT_OUTPUT_REPORT_SIZE) ||
-         (data[0] == DS5_BT_OUTPUT_REPORT_ID &&
-          len == DS5_BT_OUTPUT_REPORT_SIZE));
-
-    if (!is_game_output) {
-        /* Direct path: allocate and send immediately */
-        struct net_buf *buf = net_buf_alloc(&hid_tx_pool, K_NO_WAIT);
-        if (!buf) {
-            LOG_WRN("[HID] send_output direct: pool empty (len=%d)\n", (int)len);
-            return -1;
-        }
-        net_buf_reserve(buf, BT_L2CAP_CHAN_SEND_RESERVE);
-        net_buf_add_u8(buf, HID_HEADER(HID_TRANS_DATA, HID_REPORT_OUTPUT));
-        net_buf_add_mem(buf, data, len);
-        int err = bt_l2cap_chan_send(&hid_ctx.intr_chan.chan, buf);
-        if (err < 0) {
-            net_buf_unref(buf);
-            LOG_ERR("[HID] send_output direct: l2cap err=%d\n", err);
-            return err;
-        }
-        return 0;
+    /* Every output report (0x11 game + 0x17 audio) goes through the FIFO
+     * with completion flow control — mirrors DS4Dongle's bt_write, which
+     * sends all reports through send_fifo + can_send_now. A report larger
+     * than the L2CAP SDU cannot be carried at all; it is counted and
+     * dropped here instead of taking a producer-side send path. */
+    if (len + 1 > APP_TX_DATA_SZ) {
+        APP_TX_CNT_INC(g_bt_tx_direct_drop);
+        return -1;
     }
 
-    /* FIFO path for complete DS4 0x11 / DS5 0x31 game output reports. */
-    uint8_t next_tail = (app_tx_tail + 1) % APP_TX_DEPTH;
+    uint8_t slot, next_tail;
+    bool dropped = false;
 
-    /* FIFO full: drop oldest frame to make room (same as DS5Dongle) */
+    /* Producer side: publish one slot + tail under the lock and return. The
+     * TX service task does the sending; this path never allocates, never
+     * submits, never waits and never touches app_tx_inflight. */
+    APP_TX_LOCK();
+    next_tail = (uint8_t)((app_tx_tail + 1) % APP_TX_DEPTH);
+
+    /* FIFO full: drop the oldest frame to make room (same as DS5Dongle).
+     * The in-flight frame may be the oldest; its payload has already been
+     * copied into the net_buf, so its slot can be recycled — but then the
+     * completion must not advance head again, hence inflight_slot is
+     * invalidated here. Retiring also clears that slot's frame identity, so a
+     * submit that captured it can never mistake the new occupant for it. */
     if (next_tail == app_tx_head) {
-        app_tx_head = (app_tx_head + 1) % APP_TX_DEPTH;
+        uint8_t victim = app_tx_head;
+        app_tx_head_advance_locked(victim);
+        if (app_tx_inflight && app_tx_inflight_slot == victim)
+            app_tx_inflight_slot = APP_TX_SLOT_NONE;
+        app_tx_retry = 0;                 /* budget belongs to the new head */
+        app_tx_retry_id = 0;
+        dropped = true;
     }
 
-    uint8_t slot = app_tx_tail;
+    slot = app_tx_tail;
     app_tx_buf[slot][0] = HID_HEADER(HID_TRANS_DATA, HID_REPORT_OUTPUT);
     memcpy(app_tx_buf[slot] + 1, data, len);
-    app_tx_len[slot] = len + 1;
+    app_tx_len[slot] = (uint16_t)(len + 1);
+    /* Stamp the frame identity before publishing the tail, so the service
+     * task never sees a queued slot without one. */
+    {
+        uint32_t fid = ++app_tx_frame_next;
+        if (fid == 0)                     /* 0 = "no frame" */
+            fid = ++app_tx_frame_next;
+        app_tx_frame_id[slot] = fid;
+    }
     app_tx_tail = next_tail;
+    APP_TX_UNLOCK();
+
+    if (dropped)
+        APP_TX_CNT_INC(g_bt_tx_drop_full);
 
     if (!first_output_logged) {
         first_output_logged = true;
         LOG_INF("[HID] First output report enqueued, len=%d\n", (int)len);
     }
 
-    /* Trigger drain if channel is idle (CAN_SEND_NOW equivalent) */
-    if (!app_tx_busy) {
-        hid_tx_drain_one();
-    }
+    /* Wake the TX service. Never submit from here: the caller may be the
+     * 1 ms mic feed task, and the controller TX pool can be empty. */
+    app_tx_kick();
 
     return 0;
+}
+
+static int hid_ctrl_send(struct net_buf *buf)
+{
+    struct bt_conn *conn;
+    uint16_t cid, mtu, len;
+    int err;
+
+    if (!buf)
+        return -EINVAL;         /* nothing to consume, nothing to send */
+
+    len = buf->len;
+
+    /* Serialised hand-off: final validation + CID/MTU capture + enqueue in one
+     * non-preemptible window. Everything that could wait (the net_buf and its
+     * headroom) was done by the caller before this point, so the window only
+     * contains bookkeeping and the zero-timeout enqueue. */
+    APP_TX_LOCK();
+    conn = hid_ctx.conn;
+    cid  = hid_ctx.ctrl_chan.tx.cid;
+    mtu  = hid_ctx.ctrl_chan.tx.mtu;
+    if (mtu == 0)                   /* not negotiated: the configured MTU */
+        mtu = L2CAP_BR_MTU;
+
+    if (!conn || !hid_ctx.ctrl_connected ||
+        hid_ctx.ctrl_chan.chan.conn != conn || cid == 0) {
+        APP_TX_UNLOCK();
+        /* No backend call was made: the buffer is still ours. */
+        net_buf_unref(buf);
+        APP_TX_CNT_INC(g_bt_ctrl_send_err);
+        return -ENOTCONN;
+    }
+
+    if (len > mtu) {
+        APP_TX_UNLOCK();
+        /* Cannot ever fit this channel; the backend was not called. */
+        net_buf_unref(buf);
+        APP_TX_CNT_INC(g_bt_ctrl_send_err);
+        return -EMSGSIZE;
+    }
+
+    /* From here on `buf` belongs to the stack, whatever the result. */
+    err = bt_l2cap_br_chan_send_handoff(&hid_ctx.ctrl_chan.chan, cid,
+                                        buf, NULL, NULL);
+    APP_TX_UNLOCK();
+
+    if (err < 0) {
+        APP_TX_CNT_INC(g_bt_ctrl_send_err);
+        if (err == -ENOBUFS) {
+            /* Transient back-pressure: the PDU was not accepted (and its
+             * buffer is already released). Report a distinct retryable
+             * status so the caller keeps the request instead of dropping it;
+             * the handshake tick re-issues internally. */
+            APP_TX_CNT_INC(g_bt_ctrl_would_block);
+            return BT_HID_SEND_WOULD_BLOCK;
+        }
+    }
+
+    return err;
 }
 
 int bt_hid_host_set_feature(uint8_t report_id, const uint8_t *data,
@@ -2100,8 +2830,15 @@ int bt_hid_host_set_feature(uint8_t report_id, const uint8_t *data,
         return -1;
 
     struct net_buf *buf = net_buf_alloc(&hid_tx_pool, K_NO_WAIT);
-    if (!buf)
-        return -1;
+    if (!buf) {
+        /* HID TX pool exhausted: nothing was allocated, so there is no buffer
+         * to release and no PDU was built. This is the retryable class, the
+         * same as the hand-off's -ENOBUFS — report it as WOULD_BLOCK so a
+         * caller that owns the request keeps it instead of dropping it. */
+        APP_TX_CNT_INC(g_bt_ctrl_send_err);
+        APP_TX_CNT_INC(g_bt_ctrl_would_block);
+        return BT_HID_SEND_WOULD_BLOCK;
+    }
 
     net_buf_reserve(buf, BT_L2CAP_CHAN_SEND_RESERVE);
     net_buf_add_u8(buf, HID_HEADER(HID_TRANS_SET_REPORT, HID_REPORT_FEATURE));
@@ -2109,11 +2846,12 @@ int bt_hid_host_set_feature(uint8_t report_id, const uint8_t *data,
     if (data && len > 0)
         net_buf_add_mem(buf, data, len);
 
-    int err = bt_l2cap_chan_send(&hid_ctx.ctrl_chan.chan, buf);
-    if (err < 0) {
-        net_buf_unref(buf);
+    /* Buffer ownership is resolved inside hid_ctrl_send(): never unref here.
+     * BT_HID_SEND_WOULD_BLOCK (-EAGAIN) is the retryable class: the request
+     * was not accepted, the caller keeps it and retries later. */
+    int err = hid_ctrl_send(buf);
+    if (err < 0)
         return err;
-    }
 
     return 0;
 }
@@ -2124,18 +2862,28 @@ int bt_hid_host_get_feature(uint8_t report_id)
         return -1;
 
     struct net_buf *buf = net_buf_alloc(&hid_tx_pool, K_NO_WAIT);
-    if (!buf)
-        return -1;
+    if (!buf) {
+        /* Pool exhaustion is temporary back-pressure, not a send failure:
+         * no buffer exists to release and no PDU reached the stack. Report
+         * the retryable status so the deferred request is kept. */
+        APP_TX_CNT_INC(g_bt_ctrl_send_err);
+        APP_TX_CNT_INC(g_bt_ctrl_would_block);
+        return BT_HID_SEND_WOULD_BLOCK;
+    }
 
     net_buf_reserve(buf, BT_L2CAP_CHAN_SEND_RESERVE);
     net_buf_add_u8(buf, HID_HEADER(HID_TRANS_GET_REPORT, HID_REPORT_FEATURE));
     net_buf_add_u8(buf, report_id);
 
-    int err = bt_l2cap_chan_send(&hid_ctx.ctrl_chan.chan, buf);
-    if (err < 0) {
-        net_buf_unref(buf);
+    /* Ownership resolved inside the helper (the buffer is consumed on every
+     * return), so nothing is unref'd here. The handshake advances only on 0:
+     * any error — including the retryable BT_HID_SEND_WOULD_BLOCK — leaves
+     * handshake_send_failed set, and handshake_tick() re-issues the request
+     * with a fresh buffer. Never a false success from a released buffer's
+     * length. */
+    int err = hid_ctrl_send(buf);
+    if (err < 0)
         return err;
-    }
 
     LOG_DBG("[HID] GET_REPORT(Feature, 0x%02x) sent\n", report_id);
     return 0;
@@ -2355,8 +3103,13 @@ int bt_hid_host_set_feature_crc(uint8_t report_id, const uint8_t *data,
 
     struct net_buf *buf = net_buf_alloc(&hid_tx_pool, K_NO_WAIT);
     if (!buf) {
-        LOG_ERR("[HID] SET_FEATURE_CRC(0x%02x): net_buf alloc failed\n", report_id);
-        return -1;
+        /* Pool exhaustion: retryable, no buffer was taken. Kept distinct from
+         * the not-connected -1 above so a caller can retry this request. */
+        APP_TX_CNT_INC(g_bt_ctrl_send_err);
+        APP_TX_CNT_INC(g_bt_ctrl_would_block);
+        LOG_WRN("[HID] SET_FEATURE_CRC(0x%02x): no TX buffer, retry later\n",
+                report_id);
+        return BT_HID_SEND_WOULD_BLOCK;
     }
 
     net_buf_reserve(buf, BT_L2CAP_CHAN_SEND_RESERVE);
@@ -2365,22 +3118,33 @@ int bt_hid_host_set_feature_crc(uint8_t report_id, const uint8_t *data,
     if (data && len > 0)
         net_buf_add_mem(buf, data, len);
 
-    /* Overwrite last 4 bytes of data with CRC (matching DS5Dongle's
+    /* Overwrite last 4 bytes of data with CRC (matching DS4Dongle's
      * fill_feature_report_checksum). The HID descriptor's Report Count
      * includes 4 bytes of CRC space that the USB host sends as zeros. */
     if (len >= 4) {
         uint8_t *crc_region = buf->data + 1;
         uint16_t crc_data_len = 1 + (len - 4);
-        uint32_t crc = ds5_crc32(DS5_BT_FEATURE_CRC_SEED,
-                                  crc_region, crc_data_len);
+        uint32_t crc = ds5_crc32(DS5_BT_FEATURE_CRC_SEED, crc_region, crc_data_len);
         ds5_write_le32(crc_region + crc_data_len, crc);
     }
 
-    int err = bt_l2cap_chan_send(&hid_ctx.ctrl_chan.chan, buf);
+    /* Ownership is resolved inside the helper: the buffer is consumed whether
+     * the send succeeded, failed after the hand-off, or was rejected before
+     * it. Never unref it here. */
+    int err = hid_ctrl_send(buf);
+    if (err == BT_HID_SEND_WOULD_BLOCK) {
+        /* Retryable back-pressure, not a failure: record it at warning
+         * severity. g_bt_ctrl_would_block was already bumped inside
+         * hid_ctrl_send() before it mapped -ENOBUFS, so no counter is
+         * touched here. */
+        LOG_WRN("[HID] SET_FEATURE_CRC(0x%02x): would block, retry later\n",
+                report_id);
+        return err;
+    }
+
     if (err < 0) {
         LOG_ERR("[HID] SET_FEATURE_CRC(0x%02x): l2cap send failed err=%d\n",
                report_id, err);
-        net_buf_unref(buf);
         return err;
     }
 
