@@ -56,12 +56,42 @@ static void test_unknown_ids(void)
            CONTROLLER_TYPE_UNKNOWN);
 }
 
+static void test_connection_latch(void)
+{
+    struct controller_detect_state state;
+    uint8_t ds4[66] = {0};
+    uint8_t ds5[78] = {0};
+
+    ds4[0] = 0x11;
+    ds4[1] = 0xC0;
+    ds4[2] = 0x00;
+    ds5[0] = 0x31;
+
+    controller_detect_reset(&state);
+    assert(state.type == CONTROLLER_TYPE_UNKNOWN);
+    assert(controller_detect_observe(&state, ds4, sizeof(ds4)) ==
+           CONTROLLER_TYPE_DS4);
+    assert(state.type == CONTROLLER_TYPE_DS4);
+
+    /* A contradictory packet cannot switch the selected persona. */
+    assert(controller_detect_observe(&state, ds5, sizeof(ds5)) ==
+           CONTROLLER_TYPE_UNKNOWN);
+    assert(state.type == CONTROLLER_TYPE_DS4);
+
+    controller_detect_reset(&state);
+    assert(state.type == CONTROLLER_TYPE_UNKNOWN);
+    assert(controller_detect_observe(&state, ds5, sizeof(ds5)) ==
+           CONTROLLER_TYPE_DS5);
+    assert(state.type == CONTROLLER_TYPE_DS5);
+}
+
 int main(void)
 {
     test_null_and_empty();
     test_ds4_reports();
     test_ds5_reports();
     test_unknown_ids();
+    test_connection_latch();
     puts("Controller detection tests: PASS");
     return 0;
 }
