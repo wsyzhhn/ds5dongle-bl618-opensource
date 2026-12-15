@@ -172,3 +172,16 @@ A focused review of `src/bt_hid_host.c` establishes the following:
 No runtime change was retained from this investigation: a superficially improved `INVALID_ID` check would still risk classifying a DS4 as a non-Edge DS5 or breaking ordinary DS5 connections. The original `src/bt_hid_host.c` behavior is therefore preserved until positive family evidence is defined.
 
 **Required next step:** validate exact BT Feature Report payload lengths, CRC placement/seed, and stable identifying fields for DS4 reports `0x05/0xA3/0x06` and DS5 reports `0x09/0x20/0x22` against the two reference implementations and protocol documentation. Only a validated positive DS4 or DS5 response may select a family. Then implement a single-outstanding-request state machine with a per-request timeout, response-ID matching for DATA packets, and explicit UNKNOWN handling for rejected or malformed responses. The `0x70` probe may refine an already-confirmed DS5 into Edge/non-Edge; it must not establish the DS5 family by itself.
+
+
+### Feature-report format cross-check
+
+The protocol headers provide useful constants, but not yet enough to make a safe classifier:
+
+- DS4 declares BT Feature Report `0x05` as 36 bytes of calibration plus a 4-byte CRC; `0xA3` is documented as a 45-byte firmware payload; `0x06` is per-unit calibration/serial data.
+- DS4's feature CRC seed is `0x2060EFC3`; DS5 declares `DS5_BT_FEATURE_CRC_SEED = 0x53`. The DS4 comment explicitly describes its seed as equivalent to the `0x53` formulation, so the seed notation differs while representing the same protocol initialization.
+- DS5 declares feature IDs `0x05`, `0x09`, and `0x20`, with a feature CRC seed of `0x53`. Its local USB fallback comments describe report `0x09` as 20 bytes, `0x20` as 64 bytes, and `0x05` as 41 bytes. These are USB-facing fallback lengths, not yet proven to be the exact Bluetooth response lengths after HIDP framing and CRC handling.
+- DS4 starts with a minimal input mode and its `0x05` feature request is also the mode-switch trigger to the full `0x11` input report. Therefore the current input-only classifier cannot be the initial DS4 detector: a DS4 may initially emit report ID `0x01`, which the detector currently does not classify.
+- Both host implementations cache Feature DATA as bytes after the HIDP header and report ID, retaining the trailing bytes. Neither cache operation itself proves the report's CRC or semantic validity.
+
+This narrows the safe bootstrap: probe DS4 `0x05` first and validate its exact BT payload size/CRC before treating it as DS4; for DS5, validate a DS5-specific Feature DATA response (candidate IDs `0x09`/`0x20`) using its exact BT framing, length, CRC, and semantic fields. A bare HIDP `HANDSHAKE` status is not positive identity evidence. The precise response lengths and CRC coverage must be confirmed from packet construction/USB forwarding paths or trusted protocol references before implementation.
