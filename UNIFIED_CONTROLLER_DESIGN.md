@@ -106,3 +106,14 @@ The two SDK trees are not just different copies of the same small patch set:
 - [ ] Add host-side protocol tests for DS4 CRC, output report construction, calibration byte reordering, and neutral-input boundary cases before enabling runtime dispatch.
 
 The imported DS4 protocol files retain their original `ds4_*` symbols and `DS4_*` constants, so they do not collide with the existing `ds5_*` API. They are currently compiled but not called; no runtime behavior is intentionally changed by this step.
+
+
+## Detection-path audit — important correction before implementation
+
+- DS5's `sdp_discover_cb()` only checks whether HID service UUID `0x1124` exists; it does not parse the HID descriptor or Sony product identity.
+- `filter_vid` / `filter_pid` are copied from `bt_hid_host_config`, but the inspected DS5 source does not use them to classify the remote controller. The application currently supplies `054C:0CE6`, but this is not a reliable DS4 exclusion mechanism.
+- DS5's control-channel handshake currently sends `0x09, 0x20, 0x22, 0x05, 0x70`. Any `HANDSHAKE_INVALID_ID` received while `check_dse` is true immediately marks the controller as standard DualSense and fires CONNECTED. That is unsafe: a DS4 may reject one of the DS5-only requests, and this happens before its first interrupt input report is dispatched to the application.
+- DS5's interrupt callback currently forwards all HID input reports to `on_hid_input()`, but the application handler only accepts the DS5 `0x31` layout. DS4 `0x11..0x19` reports would currently be discarded by that handler.
+- DS5's main task currently starts with DS5 audio initialized and USB configured as DS5/Edge before a controller is identified. Therefore, simply changing the BT input callback is insufficient: the USB/audio start sequence must become controller-neutral and wait for a confirmed persona, or explicitly retain a safe no-controller persona until identification.
+
+**Implementation consequence:** do not patch only the `INVALID_ID` branch and call it done. The detector needs an explicit outstanding-request ID, bounded response/timeout handling, an UNKNOWN state, and a separate controller-type result delivered before the application enables persona-specific audio/output/USB forwarding. The first DS4/DS5 feature-report discriminator must be verified against exact response lengths and CRC layouts before coding. The current protocol-only import is intentionally not wired into the runtime yet.
