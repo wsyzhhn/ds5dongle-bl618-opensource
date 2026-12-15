@@ -30,6 +30,13 @@ jobs:
             -o /tmp/test_controller_detect
       - name: Run controller detection tests
         run: /tmp/test_controller_detect
+      - name: Build controller manager tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Isrc \
+            tests/test_controller_manager.c src/controller_manager.c \
+            -o /tmp/test_controller_manager
+      - name: Run controller manager tests
+        run: /tmp/test_controller_manager
       - name: Build feature transaction tests
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Isrc \
