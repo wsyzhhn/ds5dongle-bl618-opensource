@@ -4,7 +4,7 @@
 
 static usb_uac_backend_ops_t backends[BACKEND_COUNT];
 static bool registered[BACKEND_COUNT];
-static usb_uac_persona_t active = USB_UAC_PERSONA_NONE;
+static volatile usb_uac_persona_t active = USB_UAC_PERSONA_NONE;
 static bool quiesce_started;
 
 static bool valid(usb_uac_persona_t persona)
@@ -74,7 +74,10 @@ usb_uac_persona_t usb_uac_active_backend(void)
 
 void usb_uac_dispatch_open(uint8_t busid, uint8_t intf)
 {
-    if (active != USB_UAC_PERSONA_NONE && backends[active].open)
+    /* Once teardown starts, a late SET_INTERFACE/open callback must not
+     * restart a stream while the lifecycle owner is waiting for detach. */
+    if (!quiesce_started && active != USB_UAC_PERSONA_NONE &&
+        backends[active].open)
         backends[active].open(busid, intf);
 }
 
