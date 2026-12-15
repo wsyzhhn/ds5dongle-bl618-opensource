@@ -1062,6 +1062,8 @@ static void conn_disconnected(struct bt_conn *conn, uint8_t reason)
 
 
     hid_ctx.handshake_send_failed = false;
+    feature_txn_cancel(&handshake_txn);
+    controller_manager_reset(&controller_manager);
     hid_ctx.security_pending = false;
     hid_ctx.security_done = false;
     hid_ctx.sdp_pending = false;
@@ -1917,6 +1919,8 @@ void bt_hid_host_force_disconnect(void)
     app_tx_fifo_reset();
 
     feature_cache_clear();
+    feature_txn_cancel(&handshake_txn);
+    controller_manager_reset(&controller_manager);
     dse_reset();
 
     if (hid_ctx.conn) {
