@@ -15,7 +15,8 @@ static bool valid(usb_uac_persona_t persona)
 bool usb_uac_register_backend(usb_uac_persona_t persona,
                               const usb_uac_backend_ops_t *ops)
 {
-    if (!valid(persona) || !ops || active == persona)
+    if (!valid(persona) || !ops || active == persona ||
+        !ops->quiesce || !ops->is_quiesced)
         return false;
     backends[persona] = *ops;
     registered[persona] = true;
