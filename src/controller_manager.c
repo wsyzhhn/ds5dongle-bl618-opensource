@@ -107,8 +107,8 @@ controller_manager_event_t controller_manager_on_data(
         if (report_len != DS4_FIRMWARE_REPORT_LEN)
             return fail(manager);
         manager->outstanding = false;
-        manager->state = CONTROLLER_MANAGER_READY_DS4;
-        return CONTROLLER_MANAGER_EVENT_READY;
+        manager->state = CONTROLLER_MANAGER_IDENTIFIED_DS4;
+        return CONTROLLER_MANAGER_EVENT_IDENTIFIED;
 
     default:
         return CONTROLLER_MANAGER_EVENT_UNEXPECTED;
