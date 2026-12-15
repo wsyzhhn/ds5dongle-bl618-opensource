@@ -19,6 +19,13 @@ jobs:
             -o /tmp/test_ds4_protocol
       - name: Run DS4 protocol tests
         run: /tmp/test_ds4_protocol
+      - name: Build Feature Report validation tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Isrc \\
+            tests/test_feature_report_validate.c src/feature_report_validate.c \\
+            -o /tmp/test_feature_report_validate
+      - name: Run Feature Report validation tests
+        run: /tmp/test_feature_report_validate
       - name: Build controller detection tests
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Isrc \
