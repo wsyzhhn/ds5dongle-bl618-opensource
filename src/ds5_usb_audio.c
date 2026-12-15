@@ -190,6 +190,8 @@ static SemaphoreHandle_t audio_sem;
 static StaticSemaphore_t audio_sem_buf;
 
 static volatile bool     stream_active = false;
+static volatile bool     audio_out_read_pending = false;
+static volatile bool     mic_in_write_pending = false;
 static volatile uint64_t audio_last_active_us = 0;
 
 static uint8_t USB_NOCACHE_RAM_SECTION iso_rx_buf[USB_AUDIO_OUT_MPS];
@@ -219,15 +221,28 @@ static volatile bool     mic_active  = false;
 
 static uint8_t USB_NOCACHE_RAM_SECTION iso_mic_tx_buf[USB_AUDIO_MIC_MPS];
 
+/* Track submitted ISO transfers so persona teardown can wait for their
+ * completion callbacks instead of assuming that clearing stream_active drains
+ * the controller's DMA/endpoint state. */
+static void audio_out_start_read(uint8_t busid)
+{
+    if (!stream_active || audio_out_read_pending)
+        return;
+    audio_out_read_pending = true;
+    int ret = usbd_ep_start_read(busid, USB_AUDIO_EP_OUT, iso_rx_buf,
+                                 sizeof(iso_rx_buf));
+    if (ret < 0)
+        audio_out_read_pending = false;
+}
+
 /* ---- ISO OUT endpoint callback (ISR context) ---- */
 static void audio_ep_out_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     (void)ep;
+    audio_out_read_pending = false;
 
     if (nbytes == 0 || !stream_active) {
-        if (stream_active) {
-            usbd_ep_start_read(busid, USB_AUDIO_EP_OUT, iso_rx_buf, sizeof(iso_rx_buf));
-        }
+        audio_out_start_read(busid);
         return;
     }
 
@@ -260,12 +275,15 @@ static void audio_ep_out_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
         }
     }
 
-    usbd_ep_start_read(busid, USB_AUDIO_EP_OUT, iso_rx_buf, sizeof(iso_rx_buf));
+    audio_out_start_read(busid);
 }
 
 /* ---- Mic EP IN: feed next packet from ring buffer ---- */
 static void mic_send_next(uint8_t busid)
 {
+    if (!mic_active || mic_in_write_pending)
+        return;
+
     uint32_t rd = mic_ring_rd;
     uint32_t wr = mic_ring_wr;
     uint32_t avail = (wr >= rd) ? (wr - rd) : (MIC_RING_SIZE - rd + wr);
@@ -284,15 +302,19 @@ static void mic_send_next(uint8_t busid)
     }
     mic_ring_rd = (rd + to_send) % MIC_RING_SIZE;
 
+    mic_in_write_pending = true;
     int ret = usbd_ep_start_write(busid, USB_AUDIO_MIC_EP_IN,
                                   iso_mic_tx_buf, samples_per_pkt * 2 * sizeof(int16_t));
-    if (ret < 0)
+    if (ret < 0) {
+        mic_in_write_pending = false;
         LOG_ERR("[AUDIO] mic EP write failed: %d\n", ret);
+    }
 }
 
 static void audio_mic_ep_in_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     (void)ep; (void)nbytes;
+    mic_in_write_pending = false;
     if (mic_active)
         mic_send_next(busid);
 }
@@ -308,9 +330,9 @@ void usbd_audio_open(uint8_t busid, uint8_t intf)
         pcm_write_idx = 0;
         pcm_ready = false;
         state_mgr_set_spk_active(true);
-        int r = usbd_ep_start_read(busid, USB_AUDIO_EP_OUT, iso_rx_buf, sizeof(iso_rx_buf));
-        if (r < 0)
-            LOG_ERR("[AUDIO] initial ep_start_read fail=%d\n", r);
+        audio_out_start_read(busid);
+        if (!audio_out_read_pending)
+            LOG_ERR("[AUDIO] initial ep_start_read failed\n");
     } else if (intf == USB_AUDIO_INTF_MIC) {
         LOG_INF("[AUDIO] Mic stream opened\n");
         mic_active = true;
@@ -417,6 +439,19 @@ bool usb_audio_is_active(void)
         return false;
     uint64_t elapsed = bflb_mtimer_get_time_us() - audio_last_active_us;
     return elapsed < 5000000ULL;
+}
+
+void usb_audio_quiesce(void)
+{
+    usb_audio_stop();
+    usb_audio_mic_stop();
+    audio_set_mic_active(false);
+}
+
+bool usb_audio_is_quiesced(void)
+{
+    return !stream_active && !mic_active &&
+           !audio_out_read_pending && !mic_in_write_pending;
 }
 
 void usb_audio_stop(void)
