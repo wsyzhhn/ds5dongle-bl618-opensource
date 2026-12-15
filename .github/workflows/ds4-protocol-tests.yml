@@ -1,0 +1,21 @@
+name: DS4 protocol unit tests
+
+on:
+  push:
+    branches:
+      - master
+      - "feature/**"
+  pull_request:
+
+jobs:
+  ds4-protocol:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build host-side protocol tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Isrc \
+            tests/test_ds4_protocol.c src/ds4_protocol.c \
+            -o /tmp/test_ds4_protocol
+      - name: Run protocol tests
+        run: /tmp/test_ds4_protocol
