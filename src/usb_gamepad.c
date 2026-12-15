@@ -1003,7 +1003,10 @@ void usb_gamepad_begin_quiesce(void)
 
 bool usb_gamepad_is_quiesced(void)
 {
+    /* EP0 is owned by CherryUSB rather than this app's endpoint callbacks.
+     * Its public state must be back at SETUP (idle) before core teardown. */
     return usb_quiescing && !ep_in_busy && !kbd_ep_busy &&
+           usbd_get_ep0_next_state(0) == USBD_EP0_STATE_SETUP &&
            usb_audio_is_quiesced();
 }
 
