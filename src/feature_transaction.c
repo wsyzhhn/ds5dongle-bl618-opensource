@@ -86,9 +86,6 @@ feature_txn_result_t feature_txn_on_handshake(feature_transaction_t *txn,
         txn->requested_report_id == tolerated_report_id)
         return FEATURE_TXN_HANDSHAKE_TOLERATED;
 
-    if (status == tolerated_status)
-        return FEATURE_TXN_HANDSHAKE_REJECTED;
-
     return FEATURE_TXN_HANDSHAKE_REJECTED;
 }
 
