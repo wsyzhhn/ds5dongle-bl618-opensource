@@ -365,3 +365,21 @@ The DS4 bootstrap manager now follows the reference three-report order rather th
 The `0x06` wire-size/CRC rule is based on a community reverse-engineering capture, not a vendor specification or Linux kernel implementation. It is a substantially better basis than guessing, but still requires confirmation against physical DS4 hardware. The source capture says the data appears identical across two controllers; do not use its date/version payload as a unique device identity.
 
 References: [PS4 Developer Wiki — DS4-BT, Feature Reports 0x06 and 0xA3](https://www.psdevwiki.com/ps4/DS4-BT#HID_features_reports), [Linux hid-playstation.c](https://github.com/torvalds/linux/blob/master/drivers/hid/hid-playstation.c).
+
+## DS4 UAC adapter integration audit — 2026-12-15
+
+A source-level comparison of the original DS4 adapter and the current DS5 adapter found a hard symbol-ownership conflict that must be resolved before adding the DS4 audio source to CMake:
+
+- Both adapters implement CherryUSB's global UAC class callbacks with the same externally linked names: `usbd_audio_open()`, `usbd_audio_close()`, `usbd_audio_set_volume()`, `usbd_audio_set_mute()`, and `usbd_audio_get_sampling_freq()`. Compiling both source files unchanged into one firmware would produce duplicate definitions (or, if one implementation were conditionally omitted, silently route callbacks to the wrong persona).
+- Both adapters also export overlapping application APIs such as `usb_audio_early_init()`, `usb_audio_register()`, `usb_audio_read()`, `usb_audio_stop()`, and `usb_audio_mic_stop()`. The DS4 implementation has additional lifecycle, session-generation, mic gain, speaker recovery, and fault callbacks that have no DS5 equivalent.
+- The descriptor layouts are materially different. DS4 uses UAC1 interfaces 0/1/2, speaker ISO OUT 0x01 (132-byte max packet), mic ISO IN 0x82 (34-byte max packet), and gamepad interface 3. DS5 uses its own three audio interfaces and endpoint topology before its gamepad/keyboard interfaces. The CherryUSB audio callback's interface/endpoint arguments therefore must be interpreted using the selected persona, not shared DS5 constants.
+- The DS4 adapter depends on `ds4_audio.h` (SBC encode/decode and BT audio routing), `spk_recovery_policy.h`, `log_event.h`, and DS4-specific USB endpoint cancel/settle behavior. The hardware-independent `ds4_audio_proto.c` already in this branch is only the protocol/session core; it is not a replacement for the missing CherryUSB adapter or SBC/audio tasks.
+
+Required integration shape:
+1. Keep exactly one set of CherryUSB global UAC callbacks in the firmware.
+2. Add a persona-selected UAC dispatch layer. It must route open/close, volume/mute, sampling-frequency, endpoint completion, reset/suspend/resume and fault events to exactly one backend.
+3. Rename DS4 application APIs to a `ds4_usb_audio_*` namespace before compiling it alongside the existing DS5 `usb_audio_*` API. Do not rename CherryUSB's global callback symbols into duplicate callbacks; route those through the single dispatcher.
+4. Keep DS4 and DS5 audio task ownership independent. DS4 SBC 32 kHz stereo speaker and 16 kHz mono microphone paths must never enter DS5 Opus queues or DS5 audio state.
+5. Register only the selected persona's UAC interfaces/endpoints and matching configuration descriptor. The persona switch must not reopen the DS4 UAC admission gate until the previous backend is fully quiesced and the new descriptors are registered.
+
+No DS4 audio adapter source has been added to the firmware target yet. This is intentional: adding the original file unchanged would be an immediate duplicate-symbol build failure, and adding it with blind renames would leave CherryUSB's global callbacks ambiguous. The next implementation unit is the single UAC callback dispatcher plus namespaced DS4 backend, followed by host tests for persona routing and interface/endpoint maps.
