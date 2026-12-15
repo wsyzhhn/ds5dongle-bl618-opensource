@@ -821,7 +821,7 @@ void usb_gamepad_process_deferred(void)
                 pending_feature_rid = frid;
             bflb_irq_restore(key);
         } else {
-            LOG_INF("[USB] Deferred GET_REPORT(Feature 0x%02x) → BT (rc=%d)\\n",
+            LOG_INF("[USB] Deferred GET_REPORT(Feature 0x%02x) → BT (rc=%d)\n",
                     frid, rc);
         }
     }
@@ -838,10 +838,10 @@ void usb_gamepad_process_deferred(void)
 
         (void)xQueueReceive(set_report_queue, &entry, 0);
         if (rc < 0) {
-            LOG_WRN("[USB] Deferred SET_REPORT(0x%02x) rejected rc=%d\\n",
+            LOG_WRN("[USB] Deferred SET_REPORT(0x%02x) rejected rc=%d\n",
                     entry.report_id, rc);
         } else {
-            LOG_INF("[USB] Deferred SET_REPORT(0x%02x) → BT, %u bytes%s\\n",
+            LOG_INF("[USB] Deferred SET_REPORT(0x%02x) → BT, %u bytes%s\n",
                     entry.report_id, entry.len,
                     entry.is_dse ? " (DSE)" : "");
         }
