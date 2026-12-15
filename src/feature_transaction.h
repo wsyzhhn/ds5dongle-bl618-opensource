@@ -33,9 +33,12 @@ typedef struct {
     bool awaiting_response;
 } feature_transaction_t;
 
+/* Initialize before first use or after the containing connection is reset. */
+void feature_txn_init(feature_transaction_t *txn);
+
 /* Start a new request. Returns false for invalid arguments or a busy tracker. */
 bool feature_txn_begin(feature_transaction_t *txn, uint8_t report_id,
-                       uint32_t now, uint32_t timeout_ticks,
+                       uint32_t timeout_ticks,
                        uint8_t max_retries);
 
 /* Mark a successful transport submission and start its response deadline. */
