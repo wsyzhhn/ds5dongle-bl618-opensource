@@ -2020,12 +2020,21 @@ int8_t bt_hid_host_get_cached_rssi(void)
 
 int bt_hid_host_send_output(const uint8_t *data, uint16_t len)
 {
-    /* DS4_READY permits only the separate DS4 0x11 output builder. The
-     * DS5 input/output callback remains gated to CONNECTED and is never used
-     * for DS4 reports. */
     if ((hid_ctx.state != BT_HID_STATE_CONNECTED &&
          hid_ctx.state != BT_HID_STATE_DS4_READY) ||
         !hid_ctx.intr_connected || !hid_ctx.conn || !data || len == 0)
+        return -1;
+
+    /*
+     * Enforce the controller persona at the transport boundary. DS4_READY
+     * must never accept a DS5 0x31 report (including DS5 init variants), and
+     * a DS5 CONNECTED session must never accept a DS4 0x11 report.
+     */
+    if (hid_ctx.state == BT_HID_STATE_DS4_READY &&
+        data[0] != DS4_BT_OUTPUT_REPORT_ID)
+        return -1;
+    if (hid_ctx.state == BT_HID_STATE_CONNECTED &&
+        data[0] == DS4_BT_OUTPUT_REPORT_ID)
         return -1;
 
     /* Route only complete game-output reports through the 10-deep FIFO:
@@ -2056,7 +2065,7 @@ int bt_hid_host_send_output(const uint8_t *data, uint16_t len)
         return 0;
     }
 
-    /* FIFO path for 0x31 game output (equivalent to DS5Dongle's send_fifo) */
+    /* FIFO path for complete DS4 0x11 / DS5 0x31 game output reports. */
     uint8_t next_tail = (app_tx_tail + 1) % APP_TX_DEPTH;
 
     /* FIFO full: drop oldest frame to make room (same as DS5Dongle) */
