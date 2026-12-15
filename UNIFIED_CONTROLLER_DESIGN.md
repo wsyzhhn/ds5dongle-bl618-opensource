@@ -207,3 +207,16 @@ No runtime source was changed in this audit step. In particular, the live Blueto
 The DS5 USB HID GET_REPORT fallback in `src/usb_gamepad.c` synthesizes USB-facing reports of 20 bytes for `0x09`, 64 bytes for `0x20`, and 41 bytes for `0x05`. These are descriptor/host-driver-facing fallback lengths used when the Bluetooth cache is empty. They are **not** proof of the Bluetooth HIDP DATA body lengths, CRC coverage, or stable identity fields. Do not reuse them as BT validation constants. The DS4 reference similarly distinguishes cached BT payload (including trailing CRC) from the USB-facing report after CRC removal and, for `0xA3`, zero-padding.
 
 The host test suite now explicitly asserts that input report ID `0x01` remains UNKNOWN. This prevents a future change from silently treating the DS4's possible pre-calibration minimal report as a confirmed DS4 identity.
+
+
+### DS4 live input and USB exposure audit — 2026-12-15
+
+A further comparison of the DS4 reference's actual interrupt and application callbacks confirms the intended startup boundary:
+
+- DS4 interrupt L2CAP accepts only HIDP `DATA | INPUT` packets and forwards the report bytes after the HIDP header. The application then accepts report IDs `0x11..0x19`, requires the full BT header plus state payload, and drops the possible minimal `0x01` report. This is consistent with treating `0x01` as pre-initialization traffic, not as a usable DS4 input layout.
+- DS4's application does not expose its USB persona or mark the controller connected on receipt of the first calibration response. The reference waits until its complete three-request sequence (`0x05`, `0xA3`, `0x06`) finishes and the host state changes to CONNECTED. The state callback then requests USB PHY connect and enables the DS4 audio path.
+- Consequently, a unified implementation must not treat successful `0x05` alone as permission to expose USB. It is the prerequisite for full input reports, but firmware/serial feature retrieval and the complete DS4 initialization sequence still need to finish (or be explicitly classified as non-fatal according to verified device behavior).
+- The DS4 reference control callback still advances on any HIDP HANDSHAKE and any Feature DATA, without matching DATA report ID to the outstanding request. Its USB startup boundary is useful architectural evidence, but its callback sequencing is not safe to transplant unchanged.
+- DS5 differs in a critical way: its current implementation sends the `0x32` primer from the interrupt-channel-connected callback before entering HANDSHAKE, then sends it again from the HANDSHAKE state callback. A unified host must gate both primer paths on a positively confirmed DS5-family controller. DS4 must never receive this DS5-only output report.
+
+**Updated startup invariant:** keep the USB PHY disconnected and all controller-specific audio paths disabled while the type is UNKNOWN or a family handshake is incomplete. Only after the selected family's validated initialization sequence reaches its ready state may the manager request the corresponding USB persona to be exposed. For DS4, the reference's observable ready boundary is completion of all three handshake requests, not merely seeing input report `0x11`.
