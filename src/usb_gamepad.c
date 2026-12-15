@@ -617,6 +617,7 @@ static struct usbd_interface kbd_intf;
 static struct usbd_endpoint  kbd_ep_in;
 
 static volatile bool usb_configured = false;
+static volatile bool usb_quiescing = false;
 static volatile bool ep_in_busy = false;
 static volatile bool kbd_ep_busy = false;
 static volatile uint64_t kbd_ep_busy_since_us = 0;
@@ -637,7 +638,7 @@ static volatile bool    pending_active = false;
 ATTR_TCM_SECTION
 static void try_send_pending(void)
 {
-    if (!pending_active || !usb_configured || ep_in_busy)
+    if (!pending_active || !usb_configured || usb_quiescing || ep_in_busy)
          return;
     usb_in_buf[0] = DS5_USB_REPORT_ID_INPUT;
     memcpy(usb_in_buf + 1, (const void *)pending_payload,
@@ -785,6 +786,11 @@ void usb_gamepad_process_deferred(void)
 int usb_gamepad_init(usb_gamepad_output_cb_t output_cb)
 {
     output_callback = output_cb;
+    usb_quiescing = false;
+    usb_configured = false;
+    ep_in_busy = false;
+    kbd_ep_busy = false;
+    pending_active = false;
     memset(usb_in_buf, 0, sizeof(usb_in_buf));
     memset(kbd_buf, 0, sizeof(kbd_buf));
 
@@ -963,6 +969,8 @@ void usb_gamepad_set_polling_rate(uint8_t mode)
 ATTR_TCM_SECTION
 int usb_gamepad_send_raw_input(const uint8_t *payload)
 {
+    if (payload == NULL || usb_quiescing)
+        return -1;
     memcpy((void *)pending_payload, payload, DS5_USB_INPUT_PAYLOAD_LEN);
     pending_active = true;
     try_send_pending();
@@ -971,13 +979,29 @@ int usb_gamepad_send_raw_input(const uint8_t *payload)
 
 bool usb_gamepad_is_ready(void)
 {
-    return usb_configured && !ep_in_busy;
+    return usb_configured && !usb_quiescing && !ep_in_busy;
+}
+
+/* Stop producers first; the caller must poll until every submitted transfer
+ * has delivered its completion callback before deinitializing CherryUSB/DC. */
+void usb_gamepad_begin_quiesce(void)
+{
+    usb_quiescing = true;
+    pending_active = false;
+    pending_feature_rid = 0;
+    usb_audio_quiesce();
+}
+
+bool usb_gamepad_is_quiesced(void)
+{
+    return usb_quiescing && !ep_in_busy && !kbd_ep_busy &&
+           usb_audio_is_quiesced();
 }
 
 
 int usb_gamepad_send_kbd_report(const uint8_t *report, uint8_t len)
 {
-    if (!usb_configured || !kbd_registered || kbd_ep_busy)
+    if (!usb_configured || usb_quiescing || !kbd_registered || kbd_ep_busy)
         return -1;
     kbd_buf[0] = 0x01; /* Report ID 1 = Keyboard */
     uint8_t copy = (len > 8) ? 8 : len;
@@ -1246,7 +1270,7 @@ void usbd_hid_set_report(uint8_t busid, uint8_t intf, uint8_t report_id,
 {
     (void)busid;
 
-    if (intf == USB_INTF_KBD) {
+    if (usb_quiescing || intf == USB_INTF_KBD) {
         return;
     }
 
