@@ -530,3 +530,42 @@ The DS4 primer is queued from usb_task rather than sent in the Bluetooth state c
 - This closes a gap where the state gate admitted both DS4 and DS5 output formats during `DS4_READY`, despite the caller comments claiming only DS4 output was allowed. The USB task now has a DS4-specific `0x05` → DS4 BT `0x11` path, while DS5 SetStateData remains separate.
 
 - The DS4-ready transport gate also requires the complete 78-byte DS4 BT output frame; malformed or truncated `0x11` packets are rejected rather than sent through the direct path.
+
+
+## 2026-12-15 implementation checkpoint
+
+This checkpoint records work performed while continuing the unified DS4/DS5 branch. It supersedes earlier statements that the DS4 USB SDK patches were still entirely pending.
+
+### SDK integration branch
+
+The user's SDK fork is based on Bouffalo SDK v2.3.32 and contains DS5-specific changes. Do not replace whole Bluetooth stack files with the DS4 project's older v2.3.28 copies. Work is isolated on:
+
+- `wsyzhhn/bouffalo_sdk:feature/usb-v2-endpoint-cancel-witness`
+- Current head: `5eacda0385fab1bb404ae6ee39be6d3dc88539e7`
+- Relative to `master`: 19 commits ahead, 0 behind.
+
+Selective DS4 changes now ported while retaining the newer SDK base:
+
+- USB V2 driver: endpoint cancel/witness, FIFO reset and F0 watchdog integration; `usb_v2_reg.h` was confirmed identical between the two SDK trees.
+- CherryUSB: cancel before endpoint reopen, endpoint-set-aware `SET_INTERFACE`, interface/alternate-setting validation, reset alternate settings on configuration and bus reset, and application/class init/deinit callback ordering around DC init/deinit.
+- UAC: control request direction and payload-length validation; DS5 `SET_MIN`, `SET_MAX`, and `SET_RES` compatibility cases were retained.
+- Bluetooth TX: bounded 20 ms TX-context allocation, no-wait ACL queue insertion, `bt_conn_send_cb_no_wait`, `bt_l2cap_send_cb_no_wait`, and CID-to-channel-validated `bt_l2cap_br_chan_send_handoff`.
+- Bluetooth ownership: BR callback-send errors are propagated and the buffer is consumed on every non-NULL return; the DS5 app call site was updated to avoid a second unref. The legacy generic BR send path retains caller ownership on pre-submit errors. An LE segmentation disconnect path now releases both held buffer references.
+
+Important compatibility constraint: the v2.3.32 fork has a newer separate BR connection-pool/ACL-ID implementation. Keep it; do not transplant the DS4 `conn.c` or `l2cap_br.c` wholesale. Only the no-wait TX and handoff pieces were selectively ported.
+
+Deferred SDK differences: BR deinit cleanup, HCI MTU hook, and diagnostic-only FreeRTOS/stdio/syscall patches. They need separate call-site and version audits before porting.
+
+### Validation status
+
+- USB V2 guard host tests: GitHub Actions run `49479825656` succeeded after correcting the test's timeout-helper argument list.
+- Unified project host-test runs `49481705055` and `49481711817` succeeded.
+- These are host tests only. The complete BL616/BL618 firmware has **not** yet been compiled with the patched SDK, and no hardware DMA-cancel validation has been performed.
+- `build_macos.sh` now honors an externally supplied `BL_SDK_BASE`. A firmware-build job is staged in the feature branch workflow, but the observed runs still contain only the host-test job; do not treat firmware build as passed.
+
+### Remaining application integration
+
+1. Port the DS4 R04 Bluetooth TX handoff discipline (connection/channel generation, frame token, nonblocking handoff) into the DS5-side HID host without losing DS5 report handling. The SDK API is ready; the current DS5 output queue still uses its older simpler send pipeline.
+2. Wire `usb_persona.c` into the live USB lifecycle: quiesce submissions, disconnect PHY, wait for detach, deinitialize, register the selected DS4/DS5 descriptors, reinitialize, and wait for configuration.
+3. Connect the DS4 UAC adapter/session path to `usb_uac_dispatch`; the dispatcher scaffold alone is not a completed audio path.
+4. Run a full firmware build against the SDK feature branch, then validate on the actual BL616/BL618 board. Keep hardware claims separate from host-test results.
