@@ -633,7 +633,7 @@ static USB_NOCACHE_RAM_SECTION uint8_t usb_in_buf[64];
 static USB_NOCACHE_RAM_SECTION uint8_t kbd_buf[USB_KBD_EP_MPS];
 
 static volatile uint8_t pending_payload[DS5_USB_INPUT_PAYLOAD_LEN];
-static volatile bool    __atomic_store_n(&pending_active, false, __ATOMIC_RELEASE);
+static volatile bool    pending_active = false;
 
 ATTR_TCM_SECTION
 /* Atomically reserve an IN endpoint before checking the quiesce gate a
@@ -731,7 +731,7 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
         LOG_INF("[USB-EVT] RESET — host detected device, bus reset sent\n");
         break;
     case USBD_EVENT_SUSPEND:
-        usb_configured = false;
+        __atomic_store_n(&usb_configured, false, __ATOMIC_RELEASE);
         /* Suspend is not proof that an IN transfer was retired. Preserve
          * busy flags; teardown must fail closed if no completion arrives. */
         usb_audio_stop();
@@ -742,7 +742,7 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
             hook_suspend();
         break;
     case USBD_EVENT_RESUME:
-        usb_configured = true;
+        __atomic_store_n(&usb_configured, true, __ATOMIC_RELEASE);
         /* Resume likewise does not acknowledge any prior endpoint transfer. */
         LOG_INF("[USB-EVT] RESUME\n");
         if (hook_resume)
@@ -827,7 +827,7 @@ int usb_gamepad_init(usb_gamepad_output_cb_t output_cb)
     __atomic_store_n(&ep_in_busy, false, __ATOMIC_RELEASE);
     __atomic_store_n(&kbd_ep_busy, false, __ATOMIC_RELEASE);
     kbd_ep_busy_since_us = 0;
-    pending_active = false;
+    __atomic_store_n(&pending_active, false, __ATOMIC_RELEASE);
     memset(usb_in_buf, 0, sizeof(usb_in_buf));
     memset(kbd_buf, 0, sizeof(kbd_buf));
 
@@ -1016,7 +1016,7 @@ int usb_gamepad_send_raw_input(const uint8_t *payload)
 
     __atomic_store_n(&pending_active, true, __ATOMIC_RELEASE);
     if (__atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE)) {
-        pending_active = false;
+    __atomic_store_n(&pending_active, false, __ATOMIC_RELEASE);
         return -1;
     }
     try_send_pending();
@@ -1035,7 +1035,7 @@ bool usb_gamepad_is_ready(void)
 void usb_gamepad_begin_quiesce(void)
 {
     __atomic_store_n(&usb_quiescing, true, __ATOMIC_RELEASE);
-    pending_active = false;
+    __atomic_store_n(&pending_active, false, __ATOMIC_RELEASE);
     pending_feature_rid = 0;
     if (set_report_queue)
         xQueueReset(set_report_queue);
