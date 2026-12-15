@@ -17,6 +17,8 @@
 #define DS4_CALIBRATION_REPORT_LEN  41u
 #define DS4_FIRMWARE_REPORT_ID      0xA3u
 #define DS4_FIRMWARE_REPORT_LEN     49u
+#define DS4_PERUNIT_REPORT_ID       0x06u
+#define DS4_PERUNIT_REPORT_LEN      53u
 
 static controller_manager_event_t request(
     controller_manager_t *manager, controller_manager_state_t state,
@@ -106,9 +108,17 @@ controller_manager_event_t controller_manager_on_data(
         /* DS4 0xA3 firmware info is 49 bytes and is not CRC protected. */
         if (report_len != DS4_FIRMWARE_REPORT_LEN)
             return fail(manager);
+        return request(manager, CONTROLLER_MANAGER_PROBE_DS4_PERUNIT,
+                       DS4_PERUNIT_REPORT_ID, request_report_id);
+
+    case CONTROLLER_MANAGER_PROBE_DS4_PERUNIT:
+        /* Captured DS4 BT 0x06 report: 48 data bytes + 4-byte CRC,
+         * plus Report ID = 53 bytes total. */
+        if (report_len != DS4_PERUNIT_REPORT_LEN || !crc_valid)
+            return fail(manager);
         manager->outstanding = false;
-        manager->state = CONTROLLER_MANAGER_IDENTIFIED_DS4;
-        return CONTROLLER_MANAGER_EVENT_IDENTIFIED;
+        manager->state = CONTROLLER_MANAGER_READY_DS4;
+        return CONTROLLER_MANAGER_EVENT_READY;
 
     default:
         return CONTROLLER_MANAGER_EVENT_UNEXPECTED;
