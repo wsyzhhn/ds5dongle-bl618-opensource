@@ -251,6 +251,7 @@ static struct {
     volatile bool handshake_send_failed;
 
     bt_hid_input_cb_t  input_cb;
+    bt_hid_input_cb_t  ds4_input_cb;
     bt_hid_state_cb_t  state_cb;
     uint16_t filter_vid;
     uint16_t filter_pid;
@@ -1273,19 +1274,24 @@ static int l2cap_intr_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
 
     if (trans == HID_TRANS_DATA && param == HID_REPORT_INPUT) {
         /*
-         * Until a DS4 USB persona and input parser are registered, only
-         * forward reports after a DS5/Edge probe has reached CONNECTED.
-         * In particular, never pass DS4 input bytes into the DS5 callback.
+         * Keep controller wire formats isolated. DS4 reports are dispatched
+         * only to the DS4 callback; DS5/Edge reports retain the legacy path.
+         * Both callbacks run in the Bluetooth receive context and must remain
+         * bounded/non-blocking.
          */
-        if (hid_ctx.state != BT_HID_STATE_CONNECTED)
+        bool is_ds4 = (hid_ctx.state == BT_HID_STATE_DS4_READY);
+        if (!is_ds4 && hid_ctx.state != BT_HID_STATE_CONNECTED)
             return 0;
 
         if (!first_intr_logged) {
             first_intr_logged = true;
-            LOG_INF("[HID] First input report from controller: len=%d rid=0x%02x\n",
-                   len - 1, data[1]);
+            LOG_INF("[HID] First input report from controller: len=%d rid=0x%02x family=%s\n",
+                   len - 1, data[1], is_ds4 ? "DS4" : "DS5");
         }
-        if (hid_ctx.input_cb) {
+        if (is_ds4) {
+            if (hid_ctx.ds4_input_cb)
+                hid_ctx.ds4_input_cb(data + 1, len - 1);
+        } else if (hid_ctx.input_cb) {
             hid_ctx.input_cb(data + 1, len - 1);
         }
     } else {
@@ -2035,6 +2041,7 @@ int bt_hid_host_init(const struct bt_hid_host_config *config)
     memset(&hid_ctx, 0, sizeof(hid_ctx));
     feature_cache_clear();
     hid_ctx.input_cb   = config->input_cb;
+    hid_ctx.ds4_input_cb = config->ds4_input_cb;
     hid_ctx.state_cb   = config->state_cb;
     hid_ctx.filter_vid = config->target_vid;
     hid_ctx.filter_pid = config->target_pid;
