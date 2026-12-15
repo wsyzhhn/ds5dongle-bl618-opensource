@@ -189,9 +189,9 @@ static uint8_t           pcm_read_idx = 0;
 static SemaphoreHandle_t audio_sem;
 static StaticSemaphore_t audio_sem_buf;
 
-static volatile bool     stream_active = false;
-static volatile bool     audio_out_read_pending = false;
-static volatile bool     mic_in_write_pending = false;
+static volatile bool     __atomic_store_n(&stream_active, false, __ATOMIC_RELEASE);
+static volatile bool     __atomic_store_n(&audio_out_read_pending, false, __ATOMIC_RELEASE);
+static volatile bool     __atomic_store_n(&mic_in_write_pending, false, __ATOMIC_RELEASE);
 static volatile uint64_t audio_last_active_us = 0;
 
 static uint8_t USB_NOCACHE_RAM_SECTION iso_rx_buf[USB_AUDIO_OUT_MPS];
@@ -217,7 +217,7 @@ static struct usbd_endpoint  audio_mic_ep;
 static int16_t mic_ring[MIC_RING_SIZE * USB_AUDIO_MIC_CHANNELS];
 static volatile uint32_t mic_ring_wr = 0;
 static volatile uint32_t mic_ring_rd = 0;
-static volatile bool     mic_active  = false;
+static volatile bool     __atomic_store_n(&mic_active, false, __ATOMIC_RELEASE);
 
 static uint8_t USB_NOCACHE_RAM_SECTION iso_mic_tx_buf[USB_AUDIO_MIC_MPS];
 
@@ -226,13 +226,16 @@ static uint8_t USB_NOCACHE_RAM_SECTION iso_mic_tx_buf[USB_AUDIO_MIC_MPS];
  * the controller's DMA/endpoint state. */
 static void audio_out_start_read(uint8_t busid)
 {
-    if (!stream_active || audio_out_read_pending)
+    if (__atomic_exchange_n(&audio_out_read_pending, true, __ATOMIC_ACQ_REL))
         return;
-    audio_out_read_pending = true;
+    if (!__atomic_load_n(&stream_active, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&audio_out_read_pending, false, __ATOMIC_RELEASE);
+        return;
+    }
     int ret = usbd_ep_start_read(busid, USB_AUDIO_EP_OUT, iso_rx_buf,
                                  sizeof(iso_rx_buf));
     if (ret < 0)
-        audio_out_read_pending = false;
+        __atomic_store_n(&audio_out_read_pending, false, __ATOMIC_RELEASE);
 }
 
 /* ---- ISO OUT endpoint callback (ISR context) ---- */
@@ -241,7 +244,7 @@ static void audio_ep_out_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
     (void)ep;
     audio_out_read_pending = false;
 
-    if (nbytes == 0 || !stream_active) {
+    if (nbytes == 0 || !__atomic_load_n(&stream_active, __ATOMIC_ACQUIRE)) {
         audio_out_start_read(busid);
         return;
     }
@@ -281,8 +284,12 @@ static void audio_ep_out_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 /* ---- Mic EP IN: feed next packet from ring buffer ---- */
 static void mic_send_next(uint8_t busid)
 {
-    if (!mic_active || mic_in_write_pending)
+    if (__atomic_exchange_n(&mic_in_write_pending, true, __ATOMIC_ACQ_REL))
         return;
+    if (!__atomic_load_n(&mic_active, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&mic_in_write_pending, false, __ATOMIC_RELEASE);
+        return;
+    }
 
     uint32_t rd = mic_ring_rd;
     uint32_t wr = mic_ring_wr;
@@ -302,11 +309,10 @@ static void mic_send_next(uint8_t busid)
     }
     mic_ring_rd = (rd + to_send) % MIC_RING_SIZE;
 
-    mic_in_write_pending = true;
     int ret = usbd_ep_start_write(busid, USB_AUDIO_MIC_EP_IN,
                                   iso_mic_tx_buf, samples_per_pkt * 2 * sizeof(int16_t));
     if (ret < 0) {
-        mic_in_write_pending = false;
+        __atomic_store_n(&mic_in_write_pending, false, __ATOMIC_RELEASE);
         LOG_ERR("[AUDIO] mic EP write failed: %d\n", ret);
     }
 }
@@ -315,7 +321,7 @@ static void audio_mic_ep_in_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     (void)ep; (void)nbytes;
     mic_in_write_pending = false;
-    if (mic_active)
+    if (__atomic_load_n(&mic_active, __ATOMIC_ACQUIRE))
         mic_send_next(busid);
 }
 
@@ -325,7 +331,7 @@ void usbd_audio_open(uint8_t busid, uint8_t intf)
 {
     if (intf == USB_AUDIO_INTF_STREAM) {
         LOG_INF("[AUDIO] Speaker stream opened\n");
-        stream_active = true;
+        __atomic_store_n(&stream_active, true, __ATOMIC_RELEASE);
         pcm_write_pos = 0;
         pcm_write_idx = 0;
         pcm_ready = false;
@@ -335,7 +341,7 @@ void usbd_audio_open(uint8_t busid, uint8_t intf)
             LOG_ERR("[AUDIO] initial ep_start_read failed\n");
     } else if (intf == USB_AUDIO_INTF_MIC) {
         LOG_INF("[AUDIO] Mic stream opened\n");
-        mic_active = true;
+        __atomic_store_n(&mic_active, true, __ATOMIC_RELEASE);
         mic_ring_wr = 0;
         mic_ring_rd = 0;
         audio_set_mic_active(true);
@@ -348,13 +354,13 @@ void usbd_audio_close(uint8_t busid, uint8_t intf)
     if (intf == USB_AUDIO_INTF_STREAM) {
         usbd_ep_close(busid, USB_AUDIO_EP_OUT);
         LOG_INF("[AUDIO] Speaker stream closed\n");
-        stream_active = false;
+        __atomic_store_n(&stream_active, false, __ATOMIC_RELEASE);
         audio_reset_encoder();
         state_mgr_set_spk_active(false);
     } else if (intf == USB_AUDIO_INTF_MIC) {
         usbd_ep_close(busid, USB_AUDIO_MIC_EP_IN);
         LOG_INF("[AUDIO] Mic stream closed\n");
-        mic_active = false;
+        __atomic_store_n(&mic_active, false, __ATOMIC_RELEASE);
         audio_set_mic_active(false);
     }
 }
@@ -450,13 +456,15 @@ void usb_audio_quiesce(void)
 
 bool usb_audio_is_quiesced(void)
 {
-    return !stream_active && !mic_active &&
-           !audio_out_read_pending && !mic_in_write_pending;
+    return !__atomic_load_n(&stream_active, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&mic_active, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&audio_out_read_pending, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&mic_in_write_pending, __ATOMIC_ACQUIRE);
 }
 
 void usb_audio_stop(void)
 {
-    if (stream_active)
+    if (__atomic_load_n(&stream_active, __ATOMIC_ACQUIRE))
         LOG_INF("[AUDIO] usb_audio_stop\n");
     stream_active = false;
     pcm_write_pos = 0;
@@ -484,7 +492,7 @@ void *usb_audio_get_semaphore(void)
 /* ---- Mic ring buffer write (called from audio_task) ---- */
 void usb_audio_mic_write(const int16_t *samples, uint32_t count)
 {
-    if (!mic_active) return;
+    if (!__atomic_load_n(&mic_active, __ATOMIC_ACQUIRE)) return;
     for (uint32_t i = 0; i < count; i++) {
         uint32_t wr = mic_ring_wr;
         uint32_t next = (wr + 1) % MIC_RING_SIZE;
@@ -499,7 +507,7 @@ void usb_audio_mic_write(const int16_t *samples, uint32_t count)
 
 bool usb_audio_mic_is_active(void)
 {
-    return mic_active;
+    return __atomic_load_n(&mic_active, __ATOMIC_ACQUIRE);
 }
 
 void usb_audio_mic_stop(void)
