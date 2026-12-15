@@ -1,6 +1,6 @@
-# Host-side protocol and detection tests
+# Host-side protocol, detection, and transaction tests
 
-These tests exercise isolated protocol/detection modules without the BL616 SDK.
+These tests exercise isolated modules without the BL616 SDK.
 
 Run locally from the repository root:
 
@@ -14,6 +14,11 @@ cc -std=c11 -Wall -Wextra -Werror -Isrc \
   tests/test_controller_detect.c src/controller_detect.c \
   -o /tmp/test_controller_detect
 /tmp/test_controller_detect
+
+cc -std=c11 -Wall -Wextra -Werror -Isrc \
+  tests/test_feature_transaction.c src/feature_transaction.c \
+  -o /tmp/test_feature_transaction
+/tmp/test_feature_transaction
 ```
 
 The DS4 protocol tests cover output report layout and CRC, neutral-input boundaries,
@@ -25,4 +30,10 @@ of malformed or unknown reports. This classifier does not infer a controller
 from HID handshake errors and does not distinguish DualSense Edge; Edge must be
 confirmed independently by validating Feature Report 0x70.
 
-The feature transaction tests cover one-outstanding-request semantics, report-ID matching,\nHIDP HANDSHAKE correlation, send/response retry budgets, timeout handling, and\n32-bit tick wraparound. This module is a tested building block; it is not yet\nwired into the live Bluetooth host callback.\n\nThese host tests do not validate Bluetooth transport, USB enumeration, audio,\nor hardware timing.
+The feature transaction tests cover single-outstanding-request semantics,
+report-ID matching, HIDP HANDSHAKE correlation, submission/response retry
+budgets, timeout handling, and 32-bit tick wraparound. This module is a tested
+building block; it is not yet wired into the live Bluetooth host callback.
+
+These host tests do not validate Bluetooth transport, USB enumeration, audio,
+or hardware timing.
