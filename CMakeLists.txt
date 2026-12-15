@@ -19,6 +19,8 @@ target_sources(app PRIVATE
     src/ds5_protocol.c
     src/ds4_protocol.c
     src/ds4_input.c
+    src/ds4_usb_descriptor.c
+    src/ds4_audio_proto.c
     src/controller_detect.c
     src/controller_manager.c
     src/feature_transaction.c
