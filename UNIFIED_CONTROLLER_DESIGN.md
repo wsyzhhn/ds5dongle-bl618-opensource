@@ -435,3 +435,13 @@ The existing gamepad-level quiesce path now delegates audio shutdown and drain p
 - The current DS5 backend supplies the existing tracked ISO OUT and mic IN completion witnesses. A future DS4 backend must supply its DS4 endpoint cancel/settled witnesses through the same dispatcher contract.
 
 This is the first runtime connection between the UAC dispatcher and the existing HID quiesce barrier. It does not yet connect usb_persona_manager to main(), and it does not register or activate DS4 audio.
+
+
+### UAC Feature Unit readback is now persona-dispatched — 2026-12-15
+
+The backend contract now includes optional GET_CUR readback hooks for volume and mute, in addition to SET_CUR and sampling frequency:
+
+- DS4's original adapter maintains authoritative host-accepted speaker and microphone volume/mute values. The dispatcher can now preserve those values per persona instead of falling back to a single global implementation.
+- Missing getters return deterministic defaults (0 dB / unmuted) while no backend is selected or when a backend does not implement the optional hook.
+- Host tests verify that selected-persona readback is isolated and that NONE does not leak stale values.
+- This change adds dispatcher API only. CherryUSB's class-level GET_CUR callback wiring and the DS4 backend implementation are still pending; DS5 behavior remains unchanged.
