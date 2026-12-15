@@ -26,6 +26,21 @@ enum controller_type {
 enum controller_type controller_detect_input_report(const uint8_t *data,
                                                        uint16_t len);
 
+/*
+ * Per-connection latch. The first valid input report selects DS4 or DS5.
+ * A conflicting later report is rejected (UNKNOWN) but never silently
+ * changes the active persona. Call reset() on every new HID connection.
+ */
+struct controller_detect_state {
+    enum controller_type type;
+};
+
+void controller_detect_reset(struct controller_detect_state *state);
+enum controller_type controller_detect_observe(
+    struct controller_detect_state *state,
+    const uint8_t *data,
+    uint16_t len);
+
 #ifdef __cplusplus
 }
 #endif
