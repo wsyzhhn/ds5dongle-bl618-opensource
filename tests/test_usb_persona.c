@@ -35,7 +35,6 @@ static void test_full_switch_waits_for_real_bus_events(void)
     run_step(&m, USB_PERSONA_STEP_RESET_APP_STATE);
     run_step(&m, USB_PERSONA_STEP_REGISTER_DESCRIPTORS);
     run_step(&m, USB_PERSONA_STEP_USBD_INIT);
-    run_step(&m, USB_PERSONA_STEP_PHY_CONNECT);
     assert(m.phase == USB_PERSONA_PHASE_WAIT_CONFIGURED);
     assert(!usb_persona_is_ready(&m));
     assert(!usb_persona_notify_detached(&m));
