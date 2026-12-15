@@ -8,6 +8,7 @@
 #include <string.h>
 #include "debug_log.h"
 #include "bflb_mtimer.h"
+#include "bflb_irq.h"
 
 /* ---- UAC1 entity IDs ---- */
 #define AUDIO_IT_SPK_ID     0x01
@@ -227,25 +228,33 @@ static uint8_t USB_NOCACHE_RAM_SECTION iso_mic_tx_buf[USB_AUDIO_MIC_MPS];
  * the controller's DMA/endpoint state. */
 static void audio_out_start_read(uint8_t busid)
 {
-    if (__atomic_exchange_n(&audio_out_read_pending, true, __ATOMIC_ACQ_REL))
-        return;
-    if (!__atomic_load_n(&stream_active, __ATOMIC_ACQUIRE)) {
-        __atomic_store_n(&audio_out_read_pending, false, __ATOMIC_RELEASE);
+    uintptr_t key = bflb_irq_save();
+    if (audio_quiescing || !stream_active || audio_out_read_pending) {
+        bflb_irq_restore(key);
         return;
     }
+    audio_out_read_pending = true;
+    bflb_irq_restore(key);
+
     int ret = usbd_ep_start_read(busid, USB_AUDIO_EP_OUT, iso_rx_buf,
                                  sizeof(iso_rx_buf));
-    if (ret < 0)
-        __atomic_store_n(&audio_out_read_pending, false, __ATOMIC_RELEASE);
+    if (ret < 0) {
+        key = bflb_irq_save();
+        audio_out_read_pending = false;
+        bflb_irq_restore(key);
+    }
 }
 
 /* ---- ISO OUT endpoint callback (ISR context) ---- */
 static void audio_ep_out_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     (void)ep;
-    __atomic_store_n(&audio_out_read_pending, false, __ATOMIC_RELEASE);
+    uintptr_t key = bflb_irq_save();
+    audio_out_read_pending = false;
+    bool active = stream_active && !audio_quiescing;
+    bflb_irq_restore(key);
 
-    if (nbytes == 0 || !__atomic_load_n(&stream_active, __ATOMIC_ACQUIRE)) {
+    if (nbytes == 0 || !active) {
         audio_out_start_read(busid);
         return;
     }
@@ -285,35 +294,38 @@ static void audio_ep_out_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 /* ---- Mic EP IN: feed next packet from ring buffer ---- */
 static void mic_send_next(uint8_t busid)
 {
-    if (__atomic_exchange_n(&mic_in_write_pending, true, __ATOMIC_ACQ_REL))
-        return;
-    if (!__atomic_load_n(&mic_active, __ATOMIC_ACQUIRE)) {
-        __atomic_store_n(&mic_in_write_pending, false, __ATOMIC_RELEASE);
+    uintptr_t key = bflb_irq_save();
+    if (audio_quiescing || !mic_active || mic_in_write_pending) {
+        bflb_irq_restore(key);
         return;
     }
+    mic_in_write_pending = true;
+    bflb_irq_restore(key);
 
     uint32_t rd = mic_ring_rd;
     uint32_t wr = mic_ring_wr;
     uint32_t avail = (wr >= rd) ? (wr - rd) : (MIC_RING_SIZE - rd + wr);
-    uint32_t samples_per_pkt = 48;  /* 48 stereo pairs per 1ms frame */
+    uint32_t samples_per_pkt = 48;
     int16_t *tx = (int16_t *)iso_mic_tx_buf;
     uint32_t to_send = (avail >= samples_per_pkt) ? samples_per_pkt : avail;
 
     for (uint32_t i = 0; i < to_send; i++) {
         uint32_t idx = ((rd + i) % MIC_RING_SIZE) * USB_AUDIO_MIC_CHANNELS;
-        tx[i * 2]     = mic_ring[idx];
+        tx[i * 2] = mic_ring[idx];
         tx[i * 2 + 1] = mic_ring[idx + 1];
     }
     for (uint32_t i = to_send; i < samples_per_pkt; i++) {
-        tx[i * 2]     = 0;
+        tx[i * 2] = 0;
         tx[i * 2 + 1] = 0;
     }
     mic_ring_rd = (rd + to_send) % MIC_RING_SIZE;
 
-    int ret = usbd_ep_start_write(busid, USB_AUDIO_MIC_EP_IN,
-                                  iso_mic_tx_buf, samples_per_pkt * 2 * sizeof(int16_t));
+    int ret = usbd_ep_start_write(busid, USB_AUDIO_MIC_EP_IN, iso_mic_tx_buf,
+                                  samples_per_pkt * 2 * sizeof(int16_t));
     if (ret < 0) {
-        __atomic_store_n(&mic_in_write_pending, false, __ATOMIC_RELEASE);
+        key = bflb_irq_save();
+        mic_in_write_pending = false;
+        bflb_irq_restore(key);
         LOG_ERR("[AUDIO] mic EP write failed: %d\n", ret);
     }
 }
@@ -321,8 +333,11 @@ static void mic_send_next(uint8_t busid)
 static void audio_mic_ep_in_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     (void)ep; (void)nbytes;
-    __atomic_store_n(&mic_in_write_pending, false, __ATOMIC_RELEASE);
-    if (__atomic_load_n(&mic_active, __ATOMIC_ACQUIRE))
+    uintptr_t key = bflb_irq_save();
+    mic_in_write_pending = false;
+    bool active = mic_active && !audio_quiescing;
+    bflb_irq_restore(key);
+    if (active)
         mic_send_next(busid);
 }
 
@@ -330,33 +345,28 @@ static void audio_mic_ep_in_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 
 void usbd_audio_open(uint8_t busid, uint8_t intf)
 {
-    if (__atomic_load_n(&audio_quiescing, __ATOMIC_ACQUIRE))
+    uintptr_t key = bflb_irq_save();
+    if (audio_quiescing) {
+        bflb_irq_restore(key);
         return;
+    }
+    if (intf == USB_AUDIO_INTF_STREAM)
+        stream_active = true;
+    else if (intf == USB_AUDIO_INTF_MIC)
+        mic_active = true;
+    bflb_irq_restore(key);
 
     if (intf == USB_AUDIO_INTF_STREAM) {
         LOG_INF("[AUDIO] Speaker stream opened\n");
-        __atomic_store_n(&stream_active, true, __ATOMIC_RELEASE);
-        /* Recheck after publishing active: quiesce may have closed admission
-         * between the first check and this store. No endpoint is submitted
-         * until after this second check. */
-        if (__atomic_load_n(&audio_quiescing, __ATOMIC_ACQUIRE)) {
-            __atomic_store_n(&stream_active, false, __ATOMIC_RELEASE);
-            return;
-        }
         pcm_write_pos = 0;
         pcm_write_idx = 0;
         pcm_ready = false;
         state_mgr_set_spk_active(true);
         audio_out_start_read(busid);
-        if (!__atomic_load_n(&audio_out_read_pending, __ATOMIC_ACQUIRE))
+        if (!audio_out_read_pending)
             LOG_ERR("[AUDIO] initial ep_start_read failed\n");
     } else if (intf == USB_AUDIO_INTF_MIC) {
         LOG_INF("[AUDIO] Mic stream opened\n");
-        __atomic_store_n(&mic_active, true, __ATOMIC_RELEASE);
-        if (__atomic_load_n(&audio_quiescing, __ATOMIC_ACQUIRE)) {
-            __atomic_store_n(&mic_active, false, __ATOMIC_RELEASE);
-            return;
-        }
         mic_ring_wr = 0;
         mic_ring_rd = 0;
         audio_set_mic_active(true);
@@ -369,13 +379,17 @@ void usbd_audio_close(uint8_t busid, uint8_t intf)
     if (intf == USB_AUDIO_INTF_STREAM) {
         usbd_ep_close(busid, USB_AUDIO_EP_OUT);
         LOG_INF("[AUDIO] Speaker stream closed\n");
-        __atomic_store_n(&stream_active, false, __ATOMIC_RELEASE);
+        uintptr_t key = bflb_irq_save();
+        stream_active = false;
+        bflb_irq_restore(key);
         audio_reset_encoder();
         state_mgr_set_spk_active(false);
     } else if (intf == USB_AUDIO_INTF_MIC) {
         usbd_ep_close(busid, USB_AUDIO_MIC_EP_IN);
         LOG_INF("[AUDIO] Mic stream closed\n");
-        __atomic_store_n(&mic_active, false, __ATOMIC_RELEASE);
+        uintptr_t key = bflb_irq_save();
+        mic_active = false;
+        bflb_irq_restore(key);
         audio_set_mic_active(false);
     }
 }
@@ -424,7 +438,9 @@ void usb_audio_early_init(void)
 void usb_audio_register(uint8_t busid)
 {
     /* Called only after the previous persona has been drained/deinitialized. */
-    __atomic_store_n(&audio_quiescing, false, __ATOMIC_RELEASE);
+    uintptr_t key = bflb_irq_save();
+    audio_quiescing = false;
+    bflb_irq_restore(key);
     usb_audio_early_init();
 
     usbd_add_interface(busid, usbd_audio_init_intf(
@@ -456,7 +472,10 @@ const uint8_t *usb_audio_get_desc(uint16_t *len)
 
 bool usb_audio_is_active(void)
 {
-    if (__atomic_load_n(&stream_active, __ATOMIC_ACQUIRE))
+    uintptr_t key = bflb_irq_save();
+    bool active = stream_active;
+    bflb_irq_restore(key);
+    if (active)
         return true;
     if (audio_last_active_us == 0)
         return false;
@@ -466,8 +485,13 @@ bool usb_audio_is_active(void)
 
 void usb_audio_quiesce(void)
 {
-    /* Close the class-level admission gate before clearing stream state. */
-    __atomic_store_n(&audio_quiescing, true, __ATOMIC_RELEASE);
+    /* Close admission and both stream flags in one IRQ-masked transaction. */
+    uintptr_t key = bflb_irq_save();
+    audio_quiescing = true;
+    stream_active = false;
+    mic_active = false;
+    bflb_irq_restore(key);
+
     usb_audio_stop();
     usb_audio_mic_stop();
     audio_set_mic_active(false);
@@ -475,18 +499,21 @@ void usb_audio_quiesce(void)
 
 bool usb_audio_is_quiesced(void)
 {
-    return __atomic_load_n(&audio_quiescing, __ATOMIC_ACQUIRE) &&
-           !__atomic_load_n(&stream_active, __ATOMIC_ACQUIRE) &&
-           !__atomic_load_n(&mic_active, __ATOMIC_ACQUIRE) &&
-           !__atomic_load_n(&audio_out_read_pending, __ATOMIC_ACQUIRE) &&
-           !__atomic_load_n(&mic_in_write_pending, __ATOMIC_ACQUIRE);
+    uintptr_t key = bflb_irq_save();
+    bool drained = audio_quiescing && !stream_active && !mic_active &&
+                   !audio_out_read_pending && !mic_in_write_pending;
+    bflb_irq_restore(key);
+    return drained;
 }
 
 void usb_audio_stop(void)
 {
-    if (__atomic_load_n(&stream_active, __ATOMIC_ACQUIRE))
+    uintptr_t key = bflb_irq_save();
+    bool was_active = stream_active;
+    stream_active = false;
+    bflb_irq_restore(key);
+    if (was_active)
         LOG_INF("[AUDIO] usb_audio_stop\n");
-    __atomic_store_n(&stream_active, false, __ATOMIC_RELEASE);
     pcm_write_pos = 0;
     pcm_write_idx = 0;
     pcm_ready = false;
@@ -512,7 +539,10 @@ void *usb_audio_get_semaphore(void)
 /* ---- Mic ring buffer write (called from audio_task) ---- */
 void usb_audio_mic_write(const int16_t *samples, uint32_t count)
 {
-    if (!__atomic_load_n(&mic_active, __ATOMIC_ACQUIRE)) return;
+    uintptr_t key = bflb_irq_save();
+    bool active = mic_active && !audio_quiescing;
+    bflb_irq_restore(key);
+    if (!active) return;
     for (uint32_t i = 0; i < count; i++) {
         uint32_t wr = mic_ring_wr;
         uint32_t next = (wr + 1) % MIC_RING_SIZE;
@@ -527,12 +557,17 @@ void usb_audio_mic_write(const int16_t *samples, uint32_t count)
 
 bool usb_audio_mic_is_active(void)
 {
-    return __atomic_load_n(&mic_active, __ATOMIC_ACQUIRE);
+    uintptr_t key = bflb_irq_save();
+    bool active = mic_active && !audio_quiescing;
+    bflb_irq_restore(key);
+    return active;
 }
 
 void usb_audio_mic_stop(void)
 {
-    __atomic_store_n(&mic_active, false, __ATOMIC_RELEASE);
+    uintptr_t key = bflb_irq_save();
+    mic_active = false;
+    bflb_irq_restore(key);
     mic_ring_wr = 0;
     mic_ring_rd = 0;
 }
