@@ -200,3 +200,10 @@ A direct source-level comparison of the DS4 reference host and USB GET_REPORT pa
 **Implementation gate:** before runtime wiring, define a per-connection single-outstanding GET_REPORT record containing requested report ID, send timestamp/deadline, retry count, and response state. A Feature DATA packet may satisfy it only when its report ID matches. A HANDSHAKE response can be associated only because there is exactly one outstanding request; its status must be interpreted as the result of that request, never as a model signature by itself. DS4 family confirmation must validate the complete `0x05` response (expected length and CRC over the exact DS4 Feature framing) before sending the next DS4 initialization request. DS5 family confirmation likewise requires a validated positive DS5-specific response. Only after family confirmation may the existing `0x70` probe refine DS5 into Edge/non-Edge.
 
 No runtime source was changed in this audit step. In particular, the live Bluetooth callback, primer behavior, USB persona startup, and audio startup remain untouched. The classifier remains intentionally conservative: a DS4 `0x01` packet is UNKNOWN until a validated DS4 bootstrap has been completed.
+
+
+### DS5 Feature fallback lengths are not BT identity evidence
+
+The DS5 USB HID GET_REPORT fallback in `src/usb_gamepad.c` synthesizes USB-facing reports of 20 bytes for `0x09`, 64 bytes for `0x20`, and 41 bytes for `0x05`. These are descriptor/host-driver-facing fallback lengths used when the Bluetooth cache is empty. They are **not** proof of the Bluetooth HIDP DATA body lengths, CRC coverage, or stable identity fields. Do not reuse them as BT validation constants. The DS4 reference similarly distinguishes cached BT payload (including trailing CRC) from the USB-facing report after CRC removal and, for `0xA3`, zero-padding.
+
+The host test suite now explicitly asserts that input report ID `0x01` remains UNKNOWN. This prevents a future change from silently treating the DS4's possible pre-calibration minimal report as a confirmed DS4 identity.
