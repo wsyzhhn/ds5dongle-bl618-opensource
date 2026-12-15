@@ -1003,19 +1003,18 @@ void usb_gamepad_set_polling_rate(uint8_t mode)
 ATTR_TCM_SECTION
 int usb_gamepad_send_raw_input(const uint8_t *payload)
 {
-    if (payload == NULL ||
-        usb_quiescing)
+    if (payload == NULL)
         return -1;
 
-    memcpy((void *)pending_payload, payload, DS5_USB_INPUT_PAYLOAD_LEN);
-    if (usb_quiescing)
-        return -1;
-
-    pending_active = true;
+    uintptr_t key = bflb_irq_save();
     if (usb_quiescing) {
-    pending_active = false;
+        bflb_irq_restore(key);
         return -1;
     }
+    memcpy((void *)pending_payload, payload, DS5_USB_INPUT_PAYLOAD_LEN);
+    pending_active = true;
+    bflb_irq_restore(key);
+
     try_send_pending();
     return 0;
 }
@@ -1044,13 +1043,12 @@ void usb_gamepad_begin_quiesce(void)
 
 bool usb_gamepad_is_quiesced(void)
 {
-    /* EP0 is owned by CherryUSB rather than this app's endpoint callbacks.
-     * Its public state must be back at SETUP (idle) before core teardown. */
-    return usb_quiescing &&
-           !ep_in_busy &&
-           !kbd_ep_busy &&
-           usbd_get_ep0_next_state(0) == USBD_EP0_STATE_SETUP &&
-           usb_audio_is_quiesced();
+    /* Snapshot HID busy flags and CherryUSB EP0 phase against USB IRQs. */
+    uintptr_t key = bflb_irq_save();
+    bool hid_drained = usb_quiescing && !ep_in_busy && !kbd_ep_busy &&
+                       usbd_get_ep0_next_state(0) == USBD_EP0_STATE_SETUP;
+    bflb_irq_restore(key);
+    return hid_drained && usb_audio_is_quiesced();
 }
 
 
@@ -1077,7 +1075,7 @@ int usb_gamepad_send_kbd_report(const uint8_t *report, uint8_t len)
 
 int usb_gamepad_send_consumer_report(uint16_t bits)
 {
-    if (!kbd_registered || !usb_hid_submit_begin(&kbd_ep_busy))
+    if (!kbd_registered || !usb_hid_submit_begin(&kbd_ep_busy, false))
         return -1;
     if (!kbd_registered ||
         usb_quiescing) {
@@ -1116,17 +1114,17 @@ int usb_gamepad_send_mouse_report(uint8_t buttons, int8_t dx, int8_t dy, int8_t 
 
 bool usb_gamepad_kbd_ready(void)
 {
-    /* Timeout: if kbd_ep_busy has been set for >20ms without completion,
-     * the host is not reading the endpoint. Force-clear to keep reporting. */
-    if (!usb_quiescing &&
-        kbd_ep_busy && kbd_ep_busy_since_us &&
+    /* Timeout recovery must never manufacture a drain witness. */
+    uintptr_t key = bflb_irq_save();
+    if (!usb_quiescing && kbd_ep_busy && kbd_ep_busy_since_us &&
         (bflb_mtimer_get_time_us() - kbd_ep_busy_since_us) > 20000ULL) {
         kbd_ep_busy = false;
         kbd_ep_busy_since_us = 0;
     }
-    return usb_configured &&
-           !usb_quiescing &&
-           kbd_registered && !kbd_ep_busy;
+    bool ready = usb_configured && !usb_quiescing &&
+                 kbd_registered && !kbd_ep_busy;
+    bflb_irq_restore(key);
+    return ready;
 }
 
 /* ---------- HID class request callbacks (Feature Report forwarding) ---------- */
