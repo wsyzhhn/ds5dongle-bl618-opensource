@@ -9,6 +9,72 @@
 
 #define CONFIG_SIZE (9u + DS4_AUDIO_DESC_SIZE + 9u + 9u + 7u)
 
+static void validate_descriptor_tree(const uint8_t *d, size_t len)
+{
+    size_t off = 0;
+    unsigned interfaces = 0;
+    unsigned endpoints = 0;
+    bool seen_intf[4][2] = {{false}};
+    bool seen_ep_01 = false, seen_ep_82 = false, seen_ep_84 = false;
+
+    while (off < len) {
+        assert(len - off >= 2);
+        uint8_t n = d[off];
+        uint8_t type = d[off + 1];
+        assert(n >= 2);
+        assert(n <= len - off);
+
+        if (type == 0x04) {
+            assert(n == 9);
+            uint8_t number = d[off + 2];
+            uint8_t alt = d[off + 3];
+            assert(number < 4 && alt < 2);
+            assert(!seen_intf[number][alt]);
+            seen_intf[number][alt] = true;
+            if (alt == 0)
+                interfaces++;
+        } else if (type == 0x05) {
+            assert(n == 7);
+            uint8_t address = d[off + 2];
+            uint8_t transfer = d[off + 3] & 0x03;
+            uint16_t mps = (uint16_t)d[off + 4] |
+                           ((uint16_t)d[off + 5] << 8);
+            assert(transfer == 1 || transfer == 3);
+            assert(mps != 0);
+            if (address == DS4_AUDIO_EP_OUT) {
+                assert(transfer == 1 && mps == DS4_AUDIO_OUT_MPS);
+                seen_ep_01 = true;
+            } else if (address == DS4_AUDIO_EP_IN) {
+                assert(transfer == 1 && mps == DS4_AUDIO_IN_MPS);
+                seen_ep_82 = true;
+            } else if (address == 0x84) {
+                assert(transfer == 3 && mps == 64);
+                seen_ep_84 = true;
+            } else {
+                assert(0 && "unexpected DS4 endpoint");
+            }
+            endpoints++;
+        } else if (type == 0x21) {
+            assert(n == 9);
+            assert(d[off + 1] == 0x21);
+            assert(d[off + 6] == 0x22);
+            uint16_t report_len = (uint16_t)d[off + 7] |
+                                  ((uint16_t)d[off + 8] << 8);
+            assert(report_len == DS4_HID_REPORT_DESC_SIZE);
+        }
+
+        off += n;
+    }
+
+    assert(off == len);
+    assert(interfaces == 4);
+    assert(seen_intf[0][0] && seen_intf[1][0] && seen_intf[1][1]);
+    assert(seen_intf[2][0] && seen_intf[2][1] && seen_intf[3][0]);
+    assert(seen_ep_01 && seen_ep_82 && seen_ep_84);
+    /* Two audio endpoints appear in alternate setting 1, plus gamepad IN. */
+    assert(endpoints == 3);
+}
+
 int main(void)
 {
     uint8_t config[CONFIG_SIZE];
@@ -23,6 +89,8 @@ int main(void)
     assert(config[0] == 9 && config[1] == 0x02);
     assert((uint16_t)(config[2] | ((uint16_t)config[3] << 8)) == len);
     assert(config[4] == 4);
+    assert(config[7] == 0xe0);
+    assert(config[8] == 250);
     assert(memcmp(config + 9, audio_desc, DS4_AUDIO_DESC_SIZE) == 0);
 
     size_t gp = 9 + DS4_AUDIO_DESC_SIZE;
@@ -36,6 +104,8 @@ int main(void)
     assert(config[gp + 20] == 0x84 && config[gp + 21] == 0x03);
     assert(config[gp + 22] == 64 && config[gp + 23] == 0);
     assert(config[gp + 24] == 4);
+
+    validate_descriptor_tree(config, len);
 
     puts("DS4 USB configuration builder tests: OK");
     return 0;
