@@ -1,6 +1,6 @@
 # DS4 + DS5 Unified Firmware — Integration Notes
 
-Status: **Integration scaffolding in progress. DS4 protocol-only module and conservative DS4/DS5 input-report classifier are present with passing host tests. Runtime dispatch, USB persona switching, audio integration, and firmware build are not complete.**
+Status: **Integration scaffolding in progress. DS4 protocol-only module, conservative input-report classifier, and tested single-request Feature transaction are present. Transaction correlation is wired into the DS5 handshake and DS5 primer/input are gated until CONNECTED. DS4 family probing/routing, USB persona switching, DS4 audio integration, and firmware build are not complete.**
 
 Working branch: `feature/ds4-ds5-unified`  
 Base: DS5 `master` at `f7e36e1fb13151a7e9d376fe2f74f29cca104185`
@@ -259,3 +259,11 @@ The pure transaction tracker is now integrated into the existing DS5 control-cha
 The early DS5 `0x32` primer callback has been removed from the L2CAP interrupt-channel-open path, and the main application no longer sends the primer or activates DS5 audio during the HANDSHAKE state. The existing CONNECTED callback is now the first place that sends the DS5 primer. The DS5 input callback also rejects input until `ds5_connected` is true and requires Report ID `0x31` with the full 78-byte report length.
 
 **Important limitation:** the live host is still a DS5 handshake implementation. A DS4 that rejects the first DS5-specific Feature request will now be disconnected safely; it is not yet recognized or routed to the DS4 protocol. This deliberately avoids sending DS5 output or parsing DS4 input as DS5 while the family is unknown. DS4 probing, validated positive identity evidence, and USB persona selection remain the next implementation phase. The host-side CI tests exercise the transaction primitive and policy, but do not compile the BL616 SDK application or prove hardware behavior.
+
+### Current verification — 2026-12-15
+
+- [x] DS4 protocol, controller detection, and Feature transaction host tests pass in GitHub Actions run `49454590631`.
+- [x] Live DS5 control-channel handshake now uses the tested transaction tracker for Report ID matching, a report-specific `INVALID_ID` exception on `0x70`, a 1-second response deadline, and one retry.
+- [x] Removed both pre-confirmation DS5 primer sends; the primer is now sent from the CONNECTED callback only. DS5 input is ignored until CONNECTED and must match the full `0x31` report shape.
+- [ ] No full BL616/BL618 firmware compile has been run. The host CI does not compile `bt_hid_host.c` or `main.c` against the Bouffalo SDK.
+- [ ] DS4 is not yet supported at runtime. A DS4 rejecting the DS5 Feature probe currently fails closed and disconnects; the next step is to implement the validated DS4 bootstrap and a controller-neutral manager.
