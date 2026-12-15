@@ -17,6 +17,8 @@ typedef enum {
     FEATURE_TXN_DATA_MATCH,
     FEATURE_TXN_DATA_MISMATCH,
     FEATURE_TXN_HANDSHAKE,
+    FEATURE_TXN_HANDSHAKE_TOLERATED,
+    FEATURE_TXN_HANDSHAKE_REJECTED,
     FEATURE_TXN_SEND_RETRY,
     FEATURE_TXN_SEND_FAILED,
     FEATURE_TXN_TIMEOUT_RETRY,
@@ -53,7 +55,10 @@ feature_txn_result_t feature_txn_on_data(feature_transaction_t *txn,
 
 /* With one outstanding request, a HIDP HANDSHAKE belongs to that request.
  * The caller must interpret its status; it is not controller identity data. */
-feature_txn_result_t feature_txn_on_handshake(feature_transaction_t *txn);
+feature_txn_result_t feature_txn_on_handshake(feature_transaction_t *txn,
+                                              uint8_t status,
+                                              uint8_t tolerated_status,
+                                              uint8_t tolerated_report_id);
 
 /* Poll from task context. A timeout returns RETRY while retry budget remains. */
 feature_txn_result_t feature_txn_poll(feature_transaction_t *txn,
