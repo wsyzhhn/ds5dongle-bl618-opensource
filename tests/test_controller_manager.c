@@ -9,10 +9,14 @@ static void test_ds5_and_edge_paths(void)
     uint8_t request_id = 0;
     assert(controller_manager_start(&m, &request_id));
     assert(request_id == 0x09);
+    assert(controller_manager_expected_length(&m) == 20);
+    assert(controller_manager_requires_crc(&m));
 
     assert(controller_manager_on_data(&m, 0x09, 20, true, &request_id) ==
            CONTROLLER_MANAGER_EVENT_NEXT_REQUEST);
     assert(request_id == 0x20);
+    assert(controller_manager_expected_length(&m) == 64);
+    assert(controller_manager_requires_crc(&m));
     assert(controller_manager_on_data(&m, 0x20, 64, true, &request_id) ==
            CONTROLLER_MANAGER_EVENT_NEXT_REQUEST);
     assert(request_id == 0x22);
@@ -41,7 +45,7 @@ static void test_ds5_and_edge_paths(void)
     assert(m.state == CONTROLLER_MANAGER_READY_DS5_EDGE);
 }
 
-static void test_ds4_fallback_requires_two_positive_reports(void)
+static void test_ds4_fallback_requires_complete_three_report_bootstrap(void)
 {
     controller_manager_t m;
     uint8_t request_id = 0;
@@ -54,10 +58,14 @@ static void test_ds4_fallback_requires_two_positive_reports(void)
     assert(controller_manager_on_data(&m, 0x05, 41, true, &request_id) ==
            CONTROLLER_MANAGER_EVENT_NEXT_REQUEST);
     assert(request_id == 0xA3);
+    assert(controller_manager_expected_length(&m) == 49);
+    assert(!controller_manager_requires_crc(&m));
     assert(controller_manager_on_data(&m, 0xA3, 49, false, &request_id) ==
            CONTROLLER_MANAGER_EVENT_NEXT_REQUEST);
     assert(request_id == 0x06);
     assert(m.state == CONTROLLER_MANAGER_PROBE_DS4_PERUNIT);
+    assert(controller_manager_expected_length(&m) == 53);
+    assert(controller_manager_requires_crc(&m));
     assert(controller_manager_on_data(&m, 0x06, 53, true, &request_id) ==
            CONTROLLER_MANAGER_EVENT_READY);
     assert(m.state == CONTROLLER_MANAGER_READY_DS4);
@@ -101,6 +109,8 @@ static void test_ds4_firmware_requires_exact_length_but_no_crc(void)
     assert(controller_manager_on_data(&m, 0xA3, 49, false, &request_id) ==
            CONTROLLER_MANAGER_EVENT_NEXT_REQUEST);
     assert(request_id == 0x06);
+    assert(controller_manager_expected_length(&m) == 53);
+    assert(controller_manager_requires_crc(&m));
     assert(controller_manager_on_data(&m, 0x06, 53, false, &request_id) ==
            CONTROLLER_MANAGER_EVENT_FAILED);
 }
