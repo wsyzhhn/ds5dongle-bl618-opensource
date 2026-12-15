@@ -32,6 +32,17 @@ Base: DS5 `master` at `f7e36e1fb13151a7e9d376fe2f74f29cca104185`
 - DS4 reaches a distinct `BT_HID_STATE_DS4_READY`; main application handling explicitly leaves DS5 forwarding disabled. The Bluetooth interrupt callback drops input unless the state is DS5/Edge `CONNECTED`, and the existing DS5 output API refuses sends outside that state.
 - Host CI validates the pure manager/transaction/protocol modules, but does not compile the Bouffalo SDK-dependent `bt_hid_host.c` or `main.c`. A complete firmware build and hardware test are still required.
 
+## DS5 SDK deinit implementation audit — 2026-12-15
+
+Inspection of the pinned sqlCRT/bouffalo_sdk CherryUSB core and BL616/BL618 USB device driver adds an important constraint:
+
+- CherryUSB usbd_deinitialize() calls usb_dc_deinit() first, then sends the application USBD_EVENT_DEINIT callback and class DEINIT notifications. Application/class callbacks therefore cannot be relied on to stop an active controller transfer before the DC is shut down.
+- The current BL USB DC deinit path disables the USB global interrupt and asserts PHY UNPLUG. It does not walk endpoints, wait for VDMA completion, or explicitly retire each active IN/OUT transfer. Therefore, relying on endpoint completion callbacks after calling usbd_deinitialize() is invalid.
+- The driver start_read/start_write paths mark endpoint state active before arming VDMA. The completion ISR clears that active bit and dispatches CherryUSB callbacks. The application quiesce barrier must therefore reach zero outstanding tracked transfers while the controller is still initialized and interrupts are enabled.
+- The driver init path performs a controller soft reset and reconfigures interrupt/FIFO registers, but the inspected deinit path itself does not provide an application-visible per-endpoint cancellation witness. A complete reinit proof still requires auditing the reset/IRQ path and CherryUSB class-global state, plus a BL616 hardware test.
+
+**Ordering requirement:** complete application-level transfer drain first; then PHY soft-disconnect and wait for host detach; only then call usbd_deinitialize(). Never use DEINIT callbacks as the mechanism that begins quiescing.
+
 ## DS5 USB producer quiesce and transfer drain — 2026-12-15
 
 - Added usb_gamepad_begin_quiesce() / usb_gamepad_is_quiesced() as a task-context shutdown barrier. Beginning quiesce rejects new gamepad, keyboard, consumer, mouse, HID GET_REPORT and SET_REPORT work; clears the pending input snapshot and deferred Feature request; and flushes queued old-persona Feature writes.
