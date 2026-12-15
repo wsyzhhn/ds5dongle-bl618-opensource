@@ -189,9 +189,9 @@ static uint8_t           pcm_read_idx = 0;
 static SemaphoreHandle_t audio_sem;
 static StaticSemaphore_t audio_sem_buf;
 
-static volatile bool     __atomic_store_n(&stream_active, false, __ATOMIC_RELEASE);
-static volatile bool     __atomic_store_n(&audio_out_read_pending, false, __ATOMIC_RELEASE);
-static volatile bool     __atomic_store_n(&mic_in_write_pending, false, __ATOMIC_RELEASE);
+static volatile bool     stream_active = false;
+static volatile bool     audio_out_read_pending = false;
+static volatile bool     mic_in_write_pending = false;
 static volatile uint64_t audio_last_active_us = 0;
 
 static uint8_t USB_NOCACHE_RAM_SECTION iso_rx_buf[USB_AUDIO_OUT_MPS];
@@ -242,7 +242,7 @@ static void audio_out_start_read(uint8_t busid)
 static void audio_ep_out_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     (void)ep;
-    audio_out_read_pending = false;
+    __atomic_store_n(&audio_out_read_pending, false, __ATOMIC_RELEASE);
 
     if (nbytes == 0 || !__atomic_load_n(&stream_active, __ATOMIC_ACQUIRE)) {
         audio_out_start_read(busid);
@@ -320,7 +320,7 @@ static void mic_send_next(uint8_t busid)
 static void audio_mic_ep_in_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     (void)ep; (void)nbytes;
-    mic_in_write_pending = false;
+    __atomic_store_n(&mic_in_write_pending, false, __ATOMIC_RELEASE);
     if (__atomic_load_n(&mic_active, __ATOMIC_ACQUIRE))
         mic_send_next(busid);
 }
@@ -466,7 +466,7 @@ void usb_audio_stop(void)
 {
     if (__atomic_load_n(&stream_active, __ATOMIC_ACQUIRE))
         LOG_INF("[AUDIO] usb_audio_stop\n");
-    stream_active = false;
+    __atomic_store_n(&stream_active, false, __ATOMIC_RELEASE);
     pcm_write_pos = 0;
     pcm_write_idx = 0;
     pcm_ready = false;
