@@ -9,6 +9,7 @@
 #include "bt_hid_host.h"
 #include "ds5_protocol.h"
 #include "ds4_protocol.h"
+#include "ds4_input.h"
 #include "ds4_output.h"
 #include "usb_gamepad.h"
 #include "usb_persona.h"
@@ -55,6 +56,8 @@
 #define USB_OUTPUT_BUF_SZ    64  /* Report ID (1) + SetStateData (up to 63 for DSE) */
 
 static QueueHandle_t input_queue;
+/* DS4 reports remain isolated from the DS5 0x31 queue and payload layout. */
+static QueueHandle_t ds4_input_queue;
 static QueueHandle_t output_queue;
 static volatile bool ds5_connected = false;
 static volatile bool ds4_primer_pending = false;
@@ -356,6 +359,23 @@ static void send_led_primer(void)
     uint8_t buf[DS5_BT_OUTPUT_EXT_SIZE];
     build_bt_output_ext(merged, DS5_USB_OUTPUT_PAYLOAD_LEN, buf);
     bt_hid_host_send_output(buf, DS5_BT_OUTPUT_EXT_SIZE);
+}
+
+static void on_ds4_hid_input(const uint8_t *data, uint16_t len)
+{
+    ds4_input_decoded_t decoded;
+    uint8_t report[DS4_USB_INPUT_REPORT_SIZE];
+
+    if (!ds4_input_queue ||
+        ds4_input_decode(data, len, &decoded) != DS4_INPUT_PARSE_OK ||
+        !decoded.has_state)
+        return;
+
+    if (ds4_input_build_usb_report(&decoded, report, sizeof(report)) ==
+        DS4_USB_INPUT_REPORT_SIZE) {
+        /* BT callback context: copy only; USB endpoint I/O stays in usb_task. */
+        (void)xQueueOverwrite(ds4_input_queue, report);
+    }
 }
 
 static void on_hid_input(const uint8_t *data, uint16_t len)
@@ -743,6 +763,7 @@ static void bt_task(void *arg)
 
     struct bt_hid_host_config cfg = {
         .input_cb   = on_hid_input,
+        .ds4_input_cb = on_ds4_hid_input,
         .state_cb   = on_hid_state,
         .target_vid = DS5_VID,
         .target_pid = DS5_PID,
@@ -1668,11 +1689,12 @@ int main(void)
     LOG_INF("[B] audio: %s\n", audio_ok ? "OK" : "FAIL");
 
     input_queue = xQueueCreate(1, INPUT_QUEUE_ITEM_SZ);
+    ds4_input_queue = xQueueCreate(1, DS4_USB_INPUT_REPORT_SIZE);
     /* Depth-1: USB ISR always delivers the latest report to usb_task.
      * The 10-deep app_tx_fifo in bt_hid_host.c provides the actual buffering
      * and CAN_SEND_NOW flow control (one BT packet in-flight at a time). */
     output_queue = xQueueCreate(5, USB_OUTPUT_BUF_SZ);
-    if (!input_queue || !output_queue) {
+    if (!input_queue || !ds4_input_queue || !output_queue) {
         LOG_ERR("[B] queue alloc FAIL\n");
         while (1) {}
     }
