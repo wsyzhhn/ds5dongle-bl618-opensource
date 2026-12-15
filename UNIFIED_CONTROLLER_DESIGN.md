@@ -1,0 +1,74 @@
+# DS4 + DS5 Unified Firmware — Integration Notes
+
+Status: **Phase 0 audit / branch setup. No protocol code has been merged yet. No firmware build has been run.**
+
+Working branch: `feature/ds4-ds5-unified`  
+Base: DS5 `master` at `f7e36e1fb13151a7e9d376fe2f74f29cca104185`
+
+## Repositories and source-of-truth
+
+- Main application: [wsyzhhn/ds5dongle-bl618-opensource](https://github.com/wsyzhhn/ds5dongle-bl618-opensource)
+- DS4 reference implementation: [wsyzhhn/ds4dongle-bl618](https://github.com/wsyzhhn/ds4dongle-bl618)
+- DS5 application baseline remains byte-for-byte based on its upstream master at the time this branch was created.
+- DS4 remains a separate reference repository. Do not merge its Git history or replace the DS5 application tree wholesale.
+
+## Confirmed application-level differences
+
+| Area | DS5 baseline | DS4 reference | Integration consequence |
+|---|---|---|---|
+| Bluetooth input | DS5 report 0x31 and DS5 payload/CRC | DS4 report 0x11 and DS4 payload/CRC | Keep independent protocol parsers and report sizes. |
+| USB gamepad | DualSense / Edge HID descriptors and DS5 output path | 507-byte DS4 HID descriptor and DS4 output path | Persona selection must select the complete descriptor and report handling, not only VID/PID. |
+| USB audio | UAC1 4-channel 48 kHz OUT + 2-channel 48 kHz IN; Opus path | DS4 UAC1 audio endpoints and SBC path | Keep independent audio class descriptors, endpoints, codecs, and task lifecycles. |
+| Main orchestration | DS5 state, Edge mode, Opus tasks, USB wake | DS4 state, SBC tasks, speaker recovery and owned PHY transitions | Introduce a controller-neutral manager; do not transplant either main.c wholesale. |
+| Build | External sqlCRT Bouffalo SDK fork | Vendored patched Bouffalo SDK | SDK compatibility must be audited before choosing a single base. |
+
+## USB re-enumeration findings
+
+1. The DS5 USB layer currently calls `usbd_desc_register()`, registers audio/HID interfaces and endpoints, and calls `usbd_initialize()` from `usb_gamepad_init()`. Its current runtime soft-connect/disconnect only toggles the BL616 PHY UNPLUG bit; that does **not** rebuild descriptors or interface registrations.
+2. The DS5 SDK fork exposes `usbd_deinitialize(uint8_t busid)`. Its implementation calls `usb_dc_deinit()` and then emits `USBD_EVENT_DEINIT` notifications.
+3. In CherryUSB, `usbd_desc_register()` clears the per-bus `g_usbd_core` state before installing the descriptor pointer; `usbd_add_interface()` and `usbd_add_endpoint()` then rebuild the registration tables. This makes a full teardown/re-registration path plausible, but does not by itself prove that every class driver's static state and every BL616 endpoint/FIFO transfer is safely retired.
+4. The DS4 vendored SDK has a different deinit notification order (class/application DEINIT notifications before `usb_dc_deinit()`) and additional USB controller / CherryUSB hardening. The two SDKs are not interchangeable without a targeted diff and lifecycle audit.
+5. Therefore the planned persona switch is: stop new HID/audio submissions -> soft-disconnect PHY -> wait for host detach and outstanding transfers to retire -> deinitialize CherryUSB/DC -> reset application-owned class/audio state -> register the selected persona descriptors/interfaces/endpoints -> initialize CherryUSB/DC -> reconnect PHY -> wait for CONFIGURED before enabling data forwarding.
+
+**Do not implement persona switching by changing PID alone.** The DS4, DS5 and Edge report descriptors, report IDs, report lengths, audio interfaces and endpoint layouts differ.
+
+## SDK decision gate
+
+- DS5 README requires the sqlCRT SDK fork; it contains DS5-required BT HID buffer-pool and USB Audio request handling changes.
+- DS4 vendor documentation records a patched SDK based on upstream `42c20811` plus local commit `ec8c6e9d`, including USB endpoint cancel/completion hardening, CherryUSB SET_INTERFACE handling, UAC request length validation, and BT TX/L2CAP ownership fixes.
+- The DS4 vendor's CherryUSB core and BL616 USB driver have material changes compared with the DS5 SDK files already inspected.
+- Do not copy the entire DS4 SDK over the DS5 SDK. First compare the exact SDK base revisions and port only the required patches, preserving DS5-specific changes. The reverse choice (DS4 vendor as the base) also requires proving it contains all DS5-required SDK changes.
+
+## Planned implementation sequence
+
+### Phase 0 — audit (current)
+- [x] Create isolated integration branch.
+- [x] Inventory application source files and build definitions.
+- [x] Confirm CherryUSB has a deinitialize API in the DS5 SDK.
+- [ ] Compare DS5 SDK fork against DS4 vendored SDK at file/patch level.
+- [ ] Audit class INIT/DEINIT callbacks, audio globals, endpoint cancellation, and controller USB DC init/deinit.
+- [ ] Confirm Bluetooth feature-report probing can distinguish DS4, DS5 and Edge before USB enumeration.
+
+### Phase 1 — USB lifecycle abstraction
+- Add a single USB persona owner that serializes teardown/rebuild/reconnect.
+- Make USB init return and propagate errors; do not publish a persona until enumeration is confirmed.
+- Ensure a generation/token prevents stale audio/HID callbacks from the previous persona.
+- Add host-visible persona diagnostics (selected type, descriptor PID, configured state, switch count).
+
+### Phase 2 — protocol integration
+- Add DS4 protocol, output, descriptor and audio modules without changing DS5 behavior.
+- Add controller detection state machine with bounded retries/timeouts and explicit UNKNOWN state.
+- Keep DS5 Edge detection and profile setup independent from generic DS5 detection.
+
+### Phase 3 — orchestration and tests
+- Route input/output/audio to the selected protocol backend.
+- Exercise cold boot with no controller, DS4 connect, DS5 connect, Edge connect, disconnect/reconnect, and DS4<->DS5 hot switch.
+- Build all supported board targets before producing a release image.
+
+## Acceptance criteria
+
+- Existing DS5 and DS5 Edge behavior remains unchanged when those controllers are selected.
+- DS4 enumerates with the expected Sony wired DS4 identity and its original report/audio layouts.
+- Switching controller models causes a real host detach/re-enumeration; the host never sees stale descriptors or stale endpoints.
+- No USB/audio callback from the previous persona can access buffers or state owned by the new persona.
+- No build or hardware test is described as passing until its logs/results are available.
