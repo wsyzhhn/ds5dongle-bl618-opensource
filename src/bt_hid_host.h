@@ -3,6 +3,10 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <errno.h>
+
+/* The PDU was not accepted due to transient TX back-pressure; retry later. */
+#define BT_HID_SEND_WOULD_BLOCK (-EAGAIN)
 
 #define HID_PSM_CONTROL    0x0011
 #define HID_PSM_INTERRUPT  0x0013
@@ -106,7 +110,7 @@ int bt_hid_host_send_output(const uint8_t *data, uint16_t len);
  * @param report_id  HID report ID
  * @param data       report payload (after report ID)
  * @param len        payload length
- * @return 0 on success
+ * @return 0 on success; BT_HID_SEND_WOULD_BLOCK for transient TX back-pressure.
  */
 int bt_hid_host_set_feature(uint8_t report_id, const uint8_t *data, uint16_t len);
 
@@ -114,7 +118,7 @@ int bt_hid_host_set_feature(uint8_t report_id, const uint8_t *data, uint16_t len
  * Send a GET_REPORT (Feature) on the control channel.
  * Response arrives via the control channel callback.
  * @param report_id  HID report ID to request
- * @return 0 on success
+ * @return 0 on success; BT_HID_SEND_WOULD_BLOCK for transient TX back-pressure.
  */
 int bt_hid_host_get_feature(uint8_t report_id);
 
