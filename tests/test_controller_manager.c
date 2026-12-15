@@ -118,7 +118,7 @@ static void test_ds4_firmware_requires_exact_length_but_no_crc(void)
 int main(void)
 {
     test_ds5_and_edge_paths();
-    test_ds4_fallback_requires_two_positive_reports();
+    test_ds4_fallback_requires_complete_three_report_bootstrap();
     test_rejects_weak_or_malformed_evidence();
     test_ds4_firmware_requires_exact_length_but_no_crc();
     puts("controller manager tests: OK");
