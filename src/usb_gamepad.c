@@ -1093,7 +1093,7 @@ int usb_gamepad_send_consumer_report(uint16_t bits)
 
 int usb_gamepad_send_mouse_report(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel)
 {
-    if (!kbd_registered || !usb_hid_submit_begin(&kbd_ep_busy))
+    if (!kbd_registered || !usb_hid_submit_begin(&kbd_ep_busy, false))
         return -1;
     if (!kbd_registered ||
         usb_quiescing) {
