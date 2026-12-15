@@ -54,6 +54,13 @@ static void test_unknown_ids(void)
     report[0] = 0x70;
     assert(controller_detect_input_report(report, sizeof(report)) ==
            CONTROLLER_TYPE_UNKNOWN);
+
+    /* DS4 may initially emit minimal report 0x01 before Feature 0x05
+     * switches it to the full 0x11 input layout. It is not enough to
+     * identify the controller without a validated feature bootstrap. */
+    report[0] = 0x01;
+    assert(controller_detect_input_report(report, sizeof(report)) ==
+           CONTROLLER_TYPE_UNKNOWN);
 }
 
 static void test_connection_latch(void)
