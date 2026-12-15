@@ -676,16 +676,24 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
     switch (event) {
     case USBD_EVENT_CONFIGURED:
         usb_configured = true;
-        ep_in_busy = false;
-        kbd_ep_busy = false;
+        /* Do not turn a bus event into a false transfer-completion witness
+         * while persona teardown is waiting for the real endpoint callbacks. */
+        if (!usb_quiescing) {
+            ep_in_busy = false;
+            kbd_ep_busy = false;
+            kbd_ep_busy_since_us = 0;
+        }
         LOG_INF("[USB-EVT] CONFIGURED — host enumeration complete!\n");
         if (hook_configured)
             hook_configured();
         break;
     case USBD_EVENT_RESET:
         usb_configured = false;
-        ep_in_busy = false;
-        kbd_ep_busy = false;
+        if (!usb_quiescing) {
+            ep_in_busy = false;
+            kbd_ep_busy = false;
+            kbd_ep_busy_since_us = 0;
+        }
         first_usb_send_logged = false;
         usb_audio_stop();
         usb_audio_mic_stop();
@@ -695,8 +703,8 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
         break;
     case USBD_EVENT_SUSPEND:
         usb_configured = false;
-        ep_in_busy = false;
-        kbd_ep_busy = false;
+        /* Suspend is not proof that an IN transfer was retired. Preserve
+         * busy flags; teardown must fail closed if no completion arrives. */
         usb_audio_stop();
         usb_audio_mic_stop();
         audio_set_mic_active(false);
@@ -706,8 +714,7 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
         break;
     case USBD_EVENT_RESUME:
         usb_configured = true;
-        ep_in_busy = false;
-        kbd_ep_busy = false;
+        /* Resume likewise does not acknowledge any prior endpoint transfer. */
         LOG_INF("[USB-EVT] RESUME\n");
         if (hook_resume)
             hook_resume();
@@ -1053,7 +1060,7 @@ bool usb_gamepad_kbd_ready(void)
 {
     /* Timeout: if kbd_ep_busy has been set for >20ms without completion,
      * the host is not reading the endpoint. Force-clear to keep reporting. */
-    if (kbd_ep_busy && kbd_ep_busy_since_us &&
+    if (!usb_quiescing && kbd_ep_busy && kbd_ep_busy_since_us &&
         (bflb_mtimer_get_time_us() - kbd_ep_busy_since_us) > 20000ULL) {
         kbd_ep_busy = false;
         kbd_ep_busy_since_us = 0;
