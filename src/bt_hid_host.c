@@ -610,7 +610,8 @@ static int l2cap_ctrl_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
         break;
     }
 
-    dse_on_control_packet(data, len);
+    if (hid_ctx.state == BT_HID_STATE_CONNECTED)
+        dse_on_control_packet(data, len);
 
     return 0;
 }
@@ -628,6 +629,14 @@ static int l2cap_intr_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
     uint8_t param  = header & 0x0F;
 
     if (trans == HID_TRANS_DATA && param == HID_REPORT_INPUT) {
+        /*
+         * Until a DS4 USB persona and input parser are registered, only
+         * forward reports after a DS5/Edge probe has reached CONNECTED.
+         * In particular, never pass DS4 input bytes into the DS5 callback.
+         */
+        if (hid_ctx.state != BT_HID_STATE_CONNECTED)
+            return 0;
+
         if (!first_intr_logged) {
             first_intr_logged = true;
             LOG_INF("[HID] First input report from controller: len=%d rid=0x%02x\n",
@@ -2010,7 +2019,9 @@ int8_t bt_hid_host_get_cached_rssi(void)
 
 int bt_hid_host_send_output(const uint8_t *data, uint16_t len)
 {
-    if (!hid_ctx.intr_connected || !hid_ctx.conn)
+    /* This output encoder is DS5-specific; DS4 output routing is not enabled. */
+    if (hid_ctx.state != BT_HID_STATE_CONNECTED ||
+        !hid_ctx.intr_connected || !hid_ctx.conn || !data || len == 0)
         return -1;
 
     /* Route by report type:
