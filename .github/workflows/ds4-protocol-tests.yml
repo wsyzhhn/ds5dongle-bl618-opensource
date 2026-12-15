@@ -1,4 +1,4 @@
-name: DS4 protocol unit tests
+name: Host-side protocol and controller detection tests
 
 on:
   push:
@@ -8,14 +8,21 @@ on:
   pull_request:
 
 jobs:
-  ds4-protocol:
+  host-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build host-side protocol tests
+      - name: Build DS4 protocol tests
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Isrc \
             tests/test_ds4_protocol.c src/ds4_protocol.c \
             -o /tmp/test_ds4_protocol
-      - name: Run protocol tests
+      - name: Run DS4 protocol tests
         run: /tmp/test_ds4_protocol
+      - name: Build controller detection tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Isrc \
+            tests/test_controller_detect.c src/controller_detect.c \
+            -o /tmp/test_controller_detect
+      - name: Run controller detection tests
+        run: /tmp/test_controller_detect
