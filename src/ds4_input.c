@@ -39,3 +39,15 @@ ds4_input_parse_status_t ds4_input_decode(const uint8_t *data, uint16_t len,
 
     return DS4_INPUT_PARSE_OK;
 }
+
+uint16_t ds4_input_build_usb_report(const ds4_input_decoded_t *decoded,
+                                    uint8_t *dst, uint16_t capacity)
+{
+    if (!decoded || !dst || !decoded->has_state ||
+        capacity < DS4_USB_INPUT_REPORT_SIZE)
+        return 0;
+
+    dst[0] = DS4_USB_INPUT_REPORT_ID;
+    memcpy(dst + 1, decoded->state, DS4_BT_INPUT_PAYLOAD_SIZE);
+    return DS4_USB_INPUT_REPORT_SIZE;
+}
