@@ -64,6 +64,8 @@ int main(void)
     assert(!usb_uac_select_backend(USB_UAC_PERSONA_NONE));
     assert(usb_uac_begin_quiesce());
     assert(!usb_uac_is_quiesced());
+    usb_uac_dispatch_open(0, 1); /* late host open is blocked after quiesce */
+    assert(a_open == 1);
     assert(!usb_uac_select_backend(USB_UAC_PERSONA_NONE));
     a_quiesced = true;
     assert(usb_uac_is_quiesced());
