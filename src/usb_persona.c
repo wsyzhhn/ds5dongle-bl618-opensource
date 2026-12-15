@@ -20,6 +20,7 @@ void usb_persona_init(usb_persona_manager_t *manager,
                          ? USB_PERSONA_PHASE_ACTIVE : USB_PERSONA_PHASE_IDLE;
     manager->submissions_allowed = persona_valid(initial_persona);
     manager->step_in_flight = false;
+    manager->quiesce_confirmed = false;
 }
 
 bool usb_persona_request(usb_persona_manager_t *manager,
@@ -39,6 +40,7 @@ bool usb_persona_request(usb_persona_manager_t *manager,
     manager->target = target;
     manager->submissions_allowed = false;
     manager->step_in_flight = false;
+    manager->quiesce_confirmed = false;
     manager->phase = USB_PERSONA_PHASE_QUIESCE;
     return true;
 }
@@ -80,6 +82,16 @@ usb_persona_step_t usb_persona_next_step(usb_persona_manager_t *manager)
     return step;
 }
 
+bool usb_persona_notify_quiesced(usb_persona_manager_t *manager)
+{
+    if (manager == 0 || manager->phase != USB_PERSONA_PHASE_QUIESCE ||
+        !manager->step_in_flight)
+        return false;
+
+    manager->quiesce_confirmed = true;
+    return true;
+}
+
 bool usb_persona_complete_step(usb_persona_manager_t *manager,
                                usb_persona_step_t step, bool success)
 {
@@ -116,6 +128,12 @@ bool usb_persona_complete_step(usb_persona_manager_t *manager,
     }
 
     if (step != expected)
+        return false;
+
+    /* A successful STOP_SUBMISSIONS result is only valid after the runtime
+     * has observed usb_gamepad_is_quiesced() == true. */
+    if (step == USB_PERSONA_STEP_STOP_SUBMISSIONS && success &&
+        !manager->quiesce_confirmed)
         return false;
 
     manager->step_in_flight = false;
