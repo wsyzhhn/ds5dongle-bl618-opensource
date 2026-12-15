@@ -27,4 +27,3 @@ confirmed independently by validating Feature Report 0x70.
 
 These host tests do not validate Bluetooth transport, USB enumeration, audio,
 or hardware timing.
-```
