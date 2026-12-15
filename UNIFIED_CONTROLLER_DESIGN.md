@@ -124,3 +124,14 @@ The imported DS4 protocol files retain their original `ds4_*` symbols and `DS4_*
 - [x] Host-side DS4 protocol unit tests added and executed by GitHub Actions.
 - [x] Workflow run `49448904507` completed successfully: host C compilation passed with `-Wall -Wextra -Werror`, and all DS4 protocol assertions passed.
 - [ ] Full BL616/BL618 firmware build remains unrun; this CI job does not compile the Bouffalo SDK application or exercise USB/BT hardware.
+
+
+## Conservative input-report classifier — first implementation step
+
+- [x] Added `controller_detect.c/.h` as a pure classifier that recognizes DS4 from report IDs `0x11..0x19` plus the documented `0xC0 0x00` BT header and 66-byte minimum, and DS5 from report ID `0x31` plus the 78-byte minimum.
+- [x] Added host tests for valid DS4/DS5 reports, short reports, malformed DS4 headers, null/empty input, and unknown report IDs.
+- [x] Added the classifier to the firmware CMake source list and expanded host CI to compile/run both protocol and detection tests.
+- [ ] The classifier is deliberately not yet wired into the live BT callback. Runtime wiring must also defer the DS5 primer, USB persona, and audio startup until a controller type is established; adding a callback alone would leave an unsafe DS5 startup path.
+- [ ] DS5 Edge remains a separate refinement: do not label Edge based on report ID 0x31 alone or on an uncorrelated `INVALID_ID`; validate the outstanding Feature Report 0x70 response first.
+
+This is a pure source/test milestone only. It does not change runtime behavior and does not establish that the firmware compiles for BL616/BL618.
