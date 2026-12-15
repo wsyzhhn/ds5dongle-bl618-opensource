@@ -620,6 +620,7 @@ static void l2cap_intr_connected(struct bt_l2cap_chan *chan)
     hid_ctx.handshake_ids   = handshake_ids;
     hid_ctx.handshake_count = sizeof(handshake_ids);
     hid_ctx.handshake_next  = 0;
+    hid_ctx.handshake_pending_rid = 0;
     hid_ctx.handshake_send_failed = false;
     hid_ctx.check_dse       = true;
 
