@@ -1,6 +1,7 @@
 #include "usb_gamepad.h"
 #include "compiler/compiler_ld.h"
 #include "ds5_usb_audio.h"
+#include "usb_uac_dispatch.h"
 #include "audio.h"
 #include "bt_hid_host.h"
 #include "ds5_protocol.h"
@@ -1038,7 +1039,9 @@ void usb_gamepad_begin_quiesce(void)
 
     if (set_report_queue)
         xQueueReset(set_report_queue);
-    usb_audio_quiesce();
+    /* Route through the selected persona backend. A missing drain hook is a
+     * hard failure: the caller will keep polling false and must not deinit. */
+    (void)usb_uac_begin_quiesce();
 }
 
 bool usb_gamepad_is_quiesced(void)
@@ -1048,7 +1051,7 @@ bool usb_gamepad_is_quiesced(void)
     bool hid_drained = usb_quiescing && !ep_in_busy && !kbd_ep_busy &&
                        usbd_get_ep0_next_state(0) == USBD_EP0_STATE_SETUP;
     bflb_irq_restore(key);
-    return hid_drained && usb_audio_is_quiesced();
+    return hid_drained && usb_uac_is_quiesced();
 }
 
 
