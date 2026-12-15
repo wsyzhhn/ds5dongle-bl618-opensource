@@ -57,6 +57,11 @@ jobs:
             tests/test_ds4_usb_descriptors.c -o /tmp/test_ds4_usb_descriptors
       - name: Run DS4 USB descriptor tests
         run: /tmp/test_ds4_usb_descriptors
+      - name: Build USB UAC persona dispatch tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Isrc tests/test_usb_uac_dispatch.c src/usb_uac_dispatch.c -o /tmp/test_usb_uac_dispatch
+      - name: Run USB UAC persona dispatch tests
+        run: /tmp/test_usb_uac_dispatch
       - name: Build USB persona lifecycle tests
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Isrc \
