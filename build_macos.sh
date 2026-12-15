@@ -42,7 +42,7 @@ esac
 echo "[build] USB:  ${USB_SPEED}"
 
 # ── 环境变量（仅脚本执行期间生效） ──
-export BL_SDK_BASE="${SCRIPT_DIR}/../bouffalo_sdk"
+export BL_SDK_BASE="${BL_SDK_BASE:-${SCRIPT_DIR}/../bouffalo_sdk}"
 export CHIP=bl616
 export BOARD=bl616dk
 
