@@ -423,3 +423,15 @@ The callback dispatcher now exposes task-context backend lifecycle hooks:
 - Host tests model an in-flight transfer and prove that NONE cannot be selected until the backend reports the transfer retired.
 
 The DS4 backend does not exist in the integrated firmware yet. When ported, it must implement these hooks using the DS4 core's endpoint-cancel/settled witnesses; it must not report quiesced merely because stream flags were cleared. The higher-level USB persona lifecycle manager still needs to call these dispatcher hooks in its teardown sequence.
+
+
+### HID teardown now consumes the selected UAC backend barrier — 2026-12-15
+
+The existing gamepad-level quiesce path now delegates audio shutdown and drain polling through the persona dispatcher instead of calling DS5 audio functions directly:
+
+- usb_gamepad_begin_quiesce() still closes HID submissions and clears queued old-persona Feature SET_REPORTs, then calls usb_uac_begin_quiesce().
+- usb_gamepad_is_quiesced() requires both HID/EP0 drain and usb_uac_is_quiesced().
+- If the active audio backend lacks lifecycle hooks or cannot prove transfer retirement, the aggregate HID/audio barrier remains false. The caller must not proceed to CherryUSB deinitialization.
+- The current DS5 backend supplies the existing tracked ISO OUT and mic IN completion witnesses. A future DS4 backend must supply its DS4 endpoint cancel/settled witnesses through the same dispatcher contract.
+
+This is the first runtime connection between the UAC dispatcher and the existing HID quiesce barrier. It does not yet connect usb_persona_manager to main(), and it does not register or activate DS4 audio.
