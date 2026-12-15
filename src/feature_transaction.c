@@ -17,11 +17,15 @@ static feature_txn_result_t retry_or_fail(feature_transaction_t *txn,
     return fail_result;
 }
 
-bool feature_txn_begin(feature_transaction_t *txn, uint8_t report_id,
-                       uint32_t now, uint32_t timeout_ticks,
-                       uint8_t max_retries)
+void feature_txn_init(feature_transaction_t *txn)
 {
-    (void)now;
+    if (txn)
+        memset(txn, 0, sizeof(*txn));
+}
+
+bool feature_txn_begin(feature_transaction_t *txn, uint8_t report_id,
+                       uint32_t timeout_ticks, uint8_t max_retries)
+{
     if (!txn || timeout_ticks == 0 || timeout_ticks > (uint32_t)INT32_MAX)
         return false;
     if (txn->pending)
