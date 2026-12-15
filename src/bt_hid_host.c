@@ -286,7 +286,7 @@ static bool first_output_logged = false;
  * preventing net_buf pool exhaustion and HCI credit starvation.
  */
 #define APP_TX_DEPTH    10
-#define APP_TX_DATA_SZ  80   /* 1 HID header + 79 bytes (covers 0x31 78-byte report) */
+#define APP_TX_DATA_SZ  80   /* 1 HID header + 79 bytes (DS4 0x11 / DS5 0x31) */
 
 static uint8_t  app_tx_buf[APP_TX_DEPTH][APP_TX_DATA_SZ];
 static uint16_t app_tx_len[APP_TX_DEPTH];
