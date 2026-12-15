@@ -56,6 +56,11 @@ controller_manager_event_t controller_manager_on_handshake(
     controller_manager_t *manager, uint8_t status,
     uint8_t *request_report_id);
 
+/* Current probe's expected Feature DATA body length (includes Report ID). */
+uint16_t controller_manager_expected_length(const controller_manager_t *manager);
+/* DS4 firmware-info 0xA3 is the only currently known unprotected report. */
+bool controller_manager_requires_crc(const controller_manager_t *manager);
+
 void controller_manager_reset(controller_manager_t *manager);
 
 #endif
