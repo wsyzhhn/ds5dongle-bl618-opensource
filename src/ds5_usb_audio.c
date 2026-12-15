@@ -217,7 +217,7 @@ static struct usbd_endpoint  audio_mic_ep;
 static int16_t mic_ring[MIC_RING_SIZE * USB_AUDIO_MIC_CHANNELS];
 static volatile uint32_t mic_ring_wr = 0;
 static volatile uint32_t mic_ring_rd = 0;
-static volatile bool     __atomic_store_n(&mic_active, false, __ATOMIC_RELEASE);
+static volatile bool     mic_active = false;
 
 static uint8_t USB_NOCACHE_RAM_SECTION iso_mic_tx_buf[USB_AUDIO_MIC_MPS];
 
@@ -337,7 +337,7 @@ void usbd_audio_open(uint8_t busid, uint8_t intf)
         pcm_ready = false;
         state_mgr_set_spk_active(true);
         audio_out_start_read(busid);
-        if (!audio_out_read_pending)
+        if (!__atomic_load_n(&audio_out_read_pending, __ATOMIC_ACQUIRE))
             LOG_ERR("[AUDIO] initial ep_start_read failed\n");
     } else if (intf == USB_AUDIO_INTF_MIC) {
         LOG_INF("[AUDIO] Mic stream opened\n");
@@ -439,7 +439,7 @@ const uint8_t *usb_audio_get_desc(uint16_t *len)
 
 bool usb_audio_is_active(void)
 {
-    if (stream_active)
+    if (__atomic_load_n(&stream_active, __ATOMIC_ACQUIRE))
         return true;
     if (audio_last_active_us == 0)
         return false;
@@ -512,7 +512,7 @@ bool usb_audio_mic_is_active(void)
 
 void usb_audio_mic_stop(void)
 {
-    mic_active  = false;
+    __atomic_store_n(&mic_active, false, __ATOMIC_RELEASE);
     mic_ring_wr = 0;
     mic_ring_rd = 0;
 }
