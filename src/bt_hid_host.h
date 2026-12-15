@@ -42,6 +42,7 @@ enum bt_hid_host_state {
     BT_HID_STATE_L2CAP_INTERRUPT,
     BT_HID_STATE_HANDSHAKE,
     BT_HID_STATE_CONNECTED,
+    BT_HID_STATE_DS4_READY, /* DS4 identified; DS4 USB persona not yet exposed */
     BT_HID_STATE_DISCONNECTING,
 };
 
