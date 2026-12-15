@@ -72,3 +72,16 @@ Base: DS5 `master` at `f7e36e1fb13151a7e9d376fe2f74f29cca104185`
 - Switching controller models causes a real host detach/re-enumeration; the host never sees stale descriptors or stale endpoints.
 - No USB/audio callback from the previous persona can access buffers or state owned by the new persona.
 - No build or hardware test is described as passing until its logs/results are available.
+
+
+## Bluetooth identification findings
+
+- The DS5 BT host currently requests feature reports in this order: `0x09`, `0x20`, `0x22`, `0x05`, then `0x70`. Its current `check_dse` logic treats a HID `HANDSHAKE_INVALID_ID` as “standard DualSense” whenever the Edge probe is pending. That assumption is unsafe for a mixed DS4/DS5 host because a DS4 can reject DS5-only feature requests before the 0x05 calibration request.
+- The DS4 host requests `0x05` (calibration / report-mode switch), then `0xA3`, then `0x06`. The DS4 application accepts BT input report IDs `0x11` through `0x19`; the DS5 application accepts `0x31`.
+- This gives a promising discriminator from actual input reports: DS4 `0x11..0x19`, DS5 `0x31`; Edge is a DS5-family controller and is distinguished by the existing successful Feature Report `0x70` probe. The detector must correlate handshake responses with the outstanding GET_REPORT ID, rather than interpreting any INVALID_ID as a DS5 result.
+- The existing DS5 `input_cb` path rejects non-DS5-sized reports, so detection must happen in the BT host before protocol-specific parsing. Detection state and the selected controller type must be reset on every disconnect and reconnect.
+
+## Additional lifecycle caveat
+
+- The DS5 SDK's `usbd_deinitialize()` calls `usb_dc_deinit()` before application/class DEINIT notifications. The DS4 vendored SDK calls application/class DEINIT notifications first, then `usb_dc_deinit()`. This ordering difference is material because class/application callbacks may need to retire active endpoint/audio state while the controller driver is still available.
+- Both inspected `usbd_audio_init_intf()` implementations republish the UAC version/table/count on every registration. However, application-owned USB audio DMA state, endpoint busy flags, queues and codec tasks are outside CherryUSB's class-global state and must be stopped/reset explicitly before deinit.
