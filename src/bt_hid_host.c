@@ -1,6 +1,7 @@
 #include "bt_hid_host.h"
 #include "ds5_protocol.h"
 #include "dse.h"
+#include "feature_transaction.h"
 
 #include <bluetooth/bluetooth.h>
 #include <bluetooth/conn.h>
@@ -263,6 +264,11 @@ static struct {
 struct net_buf_pool hid_tx_pool;
 struct net_buf_pool hid_rx_pool;
 
+/* One outstanding Feature GET_REPORT transaction for the DS5 handshake. */
+static feature_transaction_t handshake_txn;
+#define HANDSHAKE_RESPONSE_TIMEOUT_TICKS pdMS_TO_TICKS(1000)
+#define HANDSHAKE_MAX_RETRIES 1
+
 static bool first_intr_logged = false;
 static bool first_output_logged = false;
 
@@ -400,6 +406,18 @@ static struct net_buf *l2cap_alloc_buf(struct bt_l2cap_chan *chan)
     return net_buf_alloc(&hid_rx_pool, K_NO_WAIT);
 }
 
+static void handshake_abort(const char *reason)
+{
+    LOG_ERR("[HID] Handshake aborted: %s\\n", reason);
+    feature_txn_cancel(&handshake_txn);
+    hid_ctx.handshake_send_failed = false;
+    hid_ctx.check_dse = false;
+    if (hid_ctx.conn) {
+        set_state(BT_HID_STATE_DISCONNECTING);
+        bt_conn_disconnect(hid_ctx.conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+    }
+}
+
 static void handshake_send_next(void)
 {
     if (hid_ctx.state != BT_HID_STATE_HANDSHAKE)
@@ -407,18 +425,41 @@ static void handshake_send_next(void)
 
     if (hid_ctx.handshake_next < hid_ctx.handshake_count) {
         uint8_t rid = hid_ctx.handshake_ids[hid_ctx.handshake_next];
+
+        if (!handshake_txn.pending) {
+            if (!feature_txn_begin(&handshake_txn, rid,
+                                   HANDSHAKE_RESPONSE_TIMEOUT_TICKS,
+                                   HANDSHAKE_MAX_RETRIES)) {
+                handshake_abort("could not begin Feature transaction");
+                return;
+            }
+        } else if (handshake_txn.requested_report_id != rid ||
+                   handshake_txn.awaiting_response) {
+            return;
+        }
+
         if (bt_hid_host_get_feature(rid) == 0) {
-            hid_ctx.handshake_next++;
+            if (!feature_txn_mark_sent(&handshake_txn,
+                                       (uint32_t)xTaskGetTickCount())) {
+                handshake_abort("could not arm Feature response timeout");
+                return;
+            }
             hid_ctx.handshake_send_failed = false;
         } else {
-            hid_ctx.handshake_send_failed = true;
-            LOG_ERR("[HID] GET_REPORT(0x%02x) send failed, will retry\n", rid);
+            feature_txn_result_t result =
+                feature_txn_send_failed(&handshake_txn);
+            hid_ctx.handshake_send_failed =
+                (result == FEATURE_TXN_SEND_RETRY);
+            LOG_ERR("[HID] GET_REPORT(0x%02x) submission failed (%d)\\n",
+                    rid, result);
+            if (result == FEATURE_TXN_SEND_FAILED)
+                handshake_abort("GET_REPORT submission retry budget exhausted");
         }
     } else if (hid_ctx.check_dse &&
                hid_ctx.state == BT_HID_STATE_HANDSHAKE) {
         hid_ctx.check_dse = false;
-        hid_ctx.is_dse    = false;
-        LOG_INF("[HID] DualSense (non-Edge) assumed (handshake complete)\n");
+        hid_ctx.is_dse = false;
+        LOG_INF("[HID] DualSense (non-Edge) probe sequence complete\\n");
         set_state(BT_HID_STATE_CONNECTED);
     }
 }
@@ -437,42 +478,73 @@ static int l2cap_ctrl_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
 
     switch (trans) {
     case HID_TRANS_HANDSHAKE:
-        LOG_INF("[HID] Handshake: 0x%02x\n", param);
-        if (hid_ctx.check_dse && param == HID_HANDSHAKE_INVALID_ID) {
-            hid_ctx.check_dse = false;
-            hid_ctx.is_dse    = false;
-            LOG_INF("[HID] DualSense (non-Edge) confirmed\n");
-            set_state(BT_HID_STATE_CONNECTED);
+        LOG_INF("[HID] Handshake: 0x%02x\\n", param);
+        if (hid_ctx.state == BT_HID_STATE_HANDSHAKE) {
+            uint8_t requested_id = handshake_txn.requested_report_id;
+            feature_txn_result_t result =
+                feature_txn_on_handshake(&handshake_txn);
+
+            if (result != FEATURE_TXN_HANDSHAKE) {
+                LOG_WRN("[HID] Unmatched HIDP HANDSHAKE ignored\\n");
+                break;
+            }
+
+            /* INVALID_ID is a non-Edge result only for the final Edge probe. */
+            if (param == HID_HANDSHAKE_INVALID_ID && requested_id == 0x70) {
+                hid_ctx.check_dse = false;
+                hid_ctx.is_dse = false;
+                LOG_INF("[HID] Edge probe returned INVALID_ID; non-Edge DS5\\n");
+                hid_ctx.handshake_next++;
+                handshake_send_next();
+            } else {
+                LOG_ERR("[HID] Unexpected HANDSHAKE status=0x%02x for report=0x%02x\\n",
+                        param, requested_id);
+                handshake_abort("controller rejected required Feature report");
+            }
         }
-        handshake_send_next();
         break;
 
     case HID_TRANS_DATA:
-        if (param == HID_REPORT_FEATURE) {
+        if (param == HID_REPORT_FEATURE && hid_ctx.state == BT_HID_STATE_HANDSHAKE) {
             if (len > 2) {
                 uint8_t rid = data[1];
-                LOG_INF("[HID] Feature report received, id=0x%02x len=%d\n",
-                       rid, len - 2);
+                feature_txn_result_t result =
+                    feature_txn_on_data(&handshake_txn, rid);
 
+                if (result == FEATURE_TXN_DATA_MISMATCH) {
+                    LOG_WRN("[HID] Ignore mismatched Feature DATA id=0x%02x; waiting for 0x%02x\\n",
+                            rid, handshake_txn.requested_report_id);
+                    break;
+                }
+                if (result != FEATURE_TXN_DATA_MATCH) {
+                    LOG_WRN("[HID] Feature DATA without matching request ignored (id=0x%02x)\\n",
+                            rid);
+                    break;
+                }
+
+                LOG_INF("[HID] Matched Feature report id=0x%02x len=%d\\n",
+                        rid, len - 2);
                 feature_cache_store(rid, data + 2, len - 2);
+                hid_ctx.handshake_next++;
 
                 if (rid == 0x70 && hid_ctx.check_dse) {
                     hid_ctx.check_dse = false;
-                    hid_ctx.is_dse    = true;
-                    LOG_INF("[HID] DualSense Edge detected\n");
+                    hid_ctx.is_dse = true;
+                    LOG_INF("[HID] DualSense Edge Feature report 0x70 received\\n");
                     dse_on_edge_detected();
                     set_state(BT_HID_STATE_CONNECTED);
+                } else {
+                    handshake_send_next();
                 }
             } else {
-                LOG_WRN("[HID] Feature DATA too short (len=%d), skipping\n",
-                       len);
+                LOG_WRN("[HID] Feature DATA too short (len=%d); transaction remains pending\\n",
+                        len);
             }
-            handshake_send_next();
         }
         break;
 
     default:
-        LOG_DBG("[HID] Control: trans=0x%x param=0x%x len=%d\n",
+        LOG_DBG("[HID] Control: trans=0x%x param=0x%x len=%d\\n",
                trans, param, len);
         break;
     }
@@ -591,6 +663,7 @@ static void l2cap_intr_connected(struct bt_l2cap_chan *chan)
         DS5_FEATURE_REPORT_PAIRING, DS5_FEATURE_REPORT_FIRMWARE,
         0x22, DS5_FEATURE_REPORT_CALIBRATION, 0x70
     };
+    feature_txn_init(&handshake_txn);
     hid_ctx.handshake_ids   = handshake_ids;
     hid_ctx.handshake_count = sizeof(handshake_ids);
     hid_ctx.handshake_next  = 0;
@@ -606,6 +679,7 @@ static void l2cap_ctrl_disconnected(struct bt_l2cap_chan *chan)
            hid_ctx.fallback_retry, hid_ctx.conn);
     hid_ctx.ctrl_accepting = false;
     hid_ctx.ctrl_connected = false;
+    feature_txn_cancel(&handshake_txn);
     if (!hid_ctx.intr_connected && hid_ctx.conn) {
         set_state(BT_HID_STATE_DISCONNECTING);
         bt_conn_disconnect(hid_ctx.conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
@@ -2236,8 +2310,20 @@ void bt_hid_host_persist_if_dirty(void)
 
 void bt_hid_host_handshake_tick(void)
 {
-    if (hid_ctx.state == BT_HID_STATE_HANDSHAKE &&
-        hid_ctx.handshake_send_failed) {
+    if (hid_ctx.state != BT_HID_STATE_HANDSHAKE)
+        return;
+
+    if (handshake_txn.pending && handshake_txn.awaiting_response) {
+        feature_txn_result_t result =
+            feature_txn_poll(&handshake_txn, (uint32_t)xTaskGetTickCount());
+        if (result == FEATURE_TXN_TIMEOUT_RETRY) {
+            LOG_WRN("[HID] Feature report 0x%02x timed out; retrying\\n",
+                    handshake_txn.requested_report_id);
+            handshake_send_next();
+        } else if (result == FEATURE_TXN_TIMEOUT_FAILED) {
+            handshake_abort("Feature response timeout retry budget exhausted");
+        }
+    } else if (hid_ctx.handshake_send_failed) {
         handshake_send_next();
     }
 }
