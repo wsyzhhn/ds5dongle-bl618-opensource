@@ -14,7 +14,7 @@ static bool valid(usb_uac_persona_t persona)
 bool usb_uac_register_backend(usb_uac_persona_t persona,
                               const usb_uac_backend_ops_t *ops)
 {
-    if (!valid(persona) || !ops)
+    if (!valid(persona) || !ops || active == persona)
         return false;
 
     backends[persona] = *ops;
@@ -24,8 +24,19 @@ bool usb_uac_register_backend(usb_uac_persona_t persona,
 
 bool usb_uac_select_backend(usb_uac_persona_t persona)
 {
+    if (persona == active)
+        return true;
+
+    /* A live backend must be explicitly deselected before another persona
+     * can become active. The USB lifecycle owner must quiesce the old audio
+     * engine, drain its transfers, and select NONE before selecting a new
+     * backend. This prevents an accidental DS4<->DS5 callback handoff while
+     * the old persona still owns endpoints or DMA buffers. */
+    if (active != USB_UAC_PERSONA_NONE)
+        return false;
+
     if (persona == USB_UAC_PERSONA_NONE) {
-        active = persona;
+        active = USB_UAC_PERSONA_NONE;
         return true;
     }
 
