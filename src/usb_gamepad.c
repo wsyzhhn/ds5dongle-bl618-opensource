@@ -801,19 +801,50 @@ void usb_gamepad_process_deferred(void)
         LOG_INF("[USB] Remap profile %d saved to flash\n", usb_remap_save_profile);
     }
 
-    uint8_t frid = usb_quiescing ? 0 : pending_feature_rid;
+    /* Snapshot and clear the one-slot GET request under IRQ masking.
+     * If the non-blocking BT hand-off says WOULD_BLOCK, restore it unless a
+     * newer USB request arrived while this task was running. */
+    uint8_t frid = 0;
+    uintptr_t key = bflb_irq_save();
+    if (!usb_quiescing) {
+        frid = pending_feature_rid;
+        if (frid != 0)
+            pending_feature_rid = 0;
+    }
+    bflb_irq_restore(key);
+
     if (frid != 0) {
-        pending_feature_rid = 0;
-        bt_hid_host_get_feature(frid);
-        LOG_INF("[USB] Deferred GET_REPORT(Feature 0x%02x) → BT\n", frid);
+        int rc = bt_hid_host_get_feature(frid);
+        if (rc == BT_HID_SEND_WOULD_BLOCK) {
+            key = bflb_irq_save();
+            if (pending_feature_rid == 0)
+                pending_feature_rid = frid;
+            bflb_irq_restore(key);
+        } else {
+            LOG_INF("[USB] Deferred GET_REPORT(Feature 0x%02x) → BT (rc=%d)\\n",
+                    frid, rc);
+        }
     }
 
+    /* Peek first: retain the head SET_REPORT when BT back-pressure is
+     * transient. Only remove it after acceptance or a hard rejection. */
     set_report_entry_t entry;
     while (!usb_quiescing && set_report_queue &&
-           xQueueReceive(set_report_queue, &entry, 0) == pdTRUE) {
-        LOG_INF("[USB] Deferred SET_REPORT(0x%02x) → BT, %u bytes%s\n",
-               entry.report_id, entry.len, entry.is_dse ? " (DSE)" : "");
-        bt_hid_host_set_feature_crc(entry.report_id, entry.data, entry.len);
+           xQueuePeek(set_report_queue, &entry, 0) == pdTRUE) {
+        int rc = bt_hid_host_set_feature_crc(entry.report_id,
+                                             entry.data, entry.len);
+        if (rc == BT_HID_SEND_WOULD_BLOCK)
+            break;
+
+        (void)xQueueReceive(set_report_queue, &entry, 0);
+        if (rc < 0) {
+            LOG_WRN("[USB] Deferred SET_REPORT(0x%02x) rejected rc=%d\\n",
+                    entry.report_id, rc);
+        } else {
+            LOG_INF("[USB] Deferred SET_REPORT(0x%02x) → BT, %u bytes%s\\n",
+                    entry.report_id, entry.len,
+                    entry.is_dse ? " (DSE)" : "");
+        }
     }
 }
 
