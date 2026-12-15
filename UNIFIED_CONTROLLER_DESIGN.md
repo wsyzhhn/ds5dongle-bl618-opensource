@@ -569,3 +569,33 @@ Deferred SDK differences: BR deinit cleanup, HCI MTU hook, and diagnostic-only F
 2. Wire `usb_persona.c` into the live USB lifecycle: quiesce submissions, disconnect PHY, wait for detach, deinitialize, register the selected DS4/DS5 descriptors, reinitialize, and wait for configuration.
 3. Connect the DS4 UAC adapter/session path to `usb_uac_dispatch`; the dispatcher scaffold alone is not a completed audio path.
 4. Run a full firmware build against the SDK feature branch, then validate on the actual BL616/BL618 board. Keep hardware claims separate from host-test results.
+
+
+## 2026-12-15 R04 Bluetooth TX application integration
+
+The DS4 R04 TX discipline has now been ported into the DS5 HID host while retaining the DS5/Edge report and audio paths.
+
+### Application changes
+
+- Replaced the old immediate-drain FIFO with the R04 single-worker TX service. The producer only copies a report into the ring and wakes the worker; the worker allocates the net_buf and performs the send.
+- Increased each slot to one full BR/EDR L2CAP SDU (672 bytes including the HIDP header), so DS5 game output, extended initialization reports, and the 547-byte audio report all use the same serialized path. No producer-side direct send remains.
+- Added monotonic frame IDs, tokenized completion callbacks, session epoch, interrupt-channel generation, CID/MTU revalidation, bounded retry/drop policy, and a 500 ms in-flight retirement watchdog.
+- Output submission now uses the SDK's CID-to-channel-validated, non-blocking `bt_l2cap_br_chan_send_handoff()`. DS4 `0x11` and DS5 output formats remain isolated by the controller-persona gate.
+- Control Feature GET/SET also uses the non-blocking hand-off helper. `-ENOBUFS` is mapped to `BT_HID_SEND_WOULD_BLOCK` (`-EAGAIN`), and buffer ownership is resolved inside the helper.
+- Connection bind/detach, channel connected flags, controller switching, force disconnect, stale cleanup, and interrupt-channel close now invalidate the TX session under the same critical-section protocol.
+- USB deferred GET_REPORT restores a request after WOULD_BLOCK; its SET_REPORT queue peeks and retains the head item until accepted or hard-rejected.
+- DualSense Edge setup, profile prefetch and post-save GET/SET operations now retry transient back-pressure without advancing their transaction sequence.
+
+### Validation
+
+- GitHub Actions run `49491660876`: **host-tests passed** and **firmware-build passed**.
+- Firmware target: LCTech BL616, Full-Speed USB, built against `wsyzhhn/bouffalo_sdk:feature/usb-v2-endpoint-cancel-witness`.
+- Artifact: `ds4-ds5-unified-bl616-fs` (546,115 bytes), available from the run's Artifacts section. The artifact expires 2026-12-29.
+- This is a successful compile/package result, not a hardware test. No controller pairing, DS4/DS5 output, audio streaming, reconnect race, or DMA-cancel hardware validation is claimed.
+
+### Remaining work
+
+1. Wire `usb_persona.c` into the live USB lifecycle: quiesce submissions, disconnect PHY, wait for detach, deinitialize, register the selected DS4/DS5 descriptors, reinitialize, and wait for configuration.
+2. Connect the DS4 UAC adapter/session path to `usb_uac_dispatch`; the dispatcher scaffold alone is not a completed audio path.
+3. Validate DS4 and DS5 end-to-end on the actual BL616/BL618 hardware, including output back-pressure, channel reconnect, Edge setup, and audio.
+4. Build the additional BL618 board target(s) actually used by the project; the current CI firmware job covers LCTech BL616 Full-Speed only.
