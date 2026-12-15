@@ -31,9 +31,11 @@ from HID handshake errors and does not distinguish DualSense Edge; Edge must be
 confirmed independently by validating Feature Report 0x70.
 
 The feature transaction tests cover single-outstanding-request semantics,
-report-ID matching, HIDP HANDSHAKE correlation, submission/response retry
-budgets, timeout handling, and 32-bit tick wraparound. This module is a tested
-building block; it is not yet wired into the live Bluetooth host callback.
+report-ID matching, report-specific HIDP HANDSHAKE status handling (INVALID_ID
+is tolerated only for the DS5 Edge probe Report ID 0x70), submission/response
+retry budgets, timeout handling, and 32-bit tick wraparound. The tracker is
+wired into the existing DS5 Bluetooth handshake path; DS4 family probing and
+DS4 input/output routing are not yet implemented.
 
 These host tests do not validate Bluetooth transport, USB enumeration, audio,
 or hardware timing.
