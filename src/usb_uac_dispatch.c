@@ -97,6 +97,20 @@ void usb_uac_dispatch_set_mute(uint8_t busid, uint8_t ep,
         backends[active].set_mute(busid, ep, ch, mute);
 }
 
+int usb_uac_dispatch_get_volume(uint8_t busid, uint8_t ep, uint8_t ch)
+{
+    if (active != USB_UAC_PERSONA_NONE && backends[active].get_volume)
+        return backends[active].get_volume(busid, ep, ch);
+    return 0;
+}
+
+bool usb_uac_dispatch_get_mute(uint8_t busid, uint8_t ep, uint8_t ch)
+{
+    if (active != USB_UAC_PERSONA_NONE && backends[active].get_mute)
+        return backends[active].get_mute(busid, ep, ch);
+    return false;
+}
+
 uint32_t usb_uac_dispatch_get_sampling_freq(uint8_t busid, uint8_t ep)
 {
     if (active != USB_UAC_PERSONA_NONE &&
