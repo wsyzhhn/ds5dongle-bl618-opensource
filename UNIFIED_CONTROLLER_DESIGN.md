@@ -1,6 +1,6 @@
 # DS4 + DS5 Unified Firmware — Integration Notes
 
-Status: **Integration scaffolding in progress. DS4 protocol-only module, conservative input-report classifier, tested Feature transaction primitive, incoming Feature CRC validator, and a host-tested DS4/DS5/Edge probe manager are present. Transaction correlation and known DS5 Feature length/CRC checks are wired into the live DS5 handshake; DS5 primer/input are gated until CONNECTED. The new probe manager is not yet wired into live Bluetooth callbacks. DS4 input/output routing, USB persona switching, DS4 audio integration, and firmware build are not complete.**
+Status: **Integration scaffolding in progress. DS4 protocol-only module, conservative input-report classifier, Feature transaction primitive, incoming Feature CRC validator, and DS4/DS5/Edge probe manager are present. The probe manager is now wired into live Bluetooth Feature GET_REPORT/response handling, including DS4 fallback, DS5 Edge detection, response correlation, CRC/length checks, retries, and reset paths. Until a DS4 USB persona exists, DS4 input is dropped and DS5 output is rejected outside the DS5/Edge CONNECTED state. DS4 USB descriptors/persona switching, DS4 output routing, DS4 audio integration, full firmware build, and hardware validation remain incomplete.**
 
 Working branch: `feature/ds4-ds5-unified`  
 Base: DS5 `master` at `f7e36e1fb13151a7e9d376fe2f74f29cca104185`
@@ -21,6 +21,16 @@ Base: DS5 `master` at `f7e36e1fb13151a7e9d376fe2f74f29cca104185`
 | USB audio | UAC1 4-channel 48 kHz OUT + 2-channel 48 kHz IN; Opus path | DS4 UAC1 audio endpoints and SBC path | Keep independent audio class descriptors, endpoints, codecs, and task lifecycles. |
 | Main orchestration | DS5 state, Edge mode, Opus tasks, USB wake | DS4 state, SBC tasks, speaker recovery and owned PHY transitions | Introduce a controller-neutral manager; do not transplant either main.c wholesale. |
 | Build | External sqlCRT Bouffalo SDK fork | Vendored patched Bouffalo SDK | SDK compatibility must be audited before choosing a single base. |
+
+
+### Live Bluetooth probe integration — 2026-12-15
+
+- `l2cap_intr_connected()` now starts `controller_manager_start()` and sends the manager-selected first Feature GET_REPORT. The legacy fixed DS5-only request array and its stale index/count bookkeeping have been removed.
+- Each Feature DATA response must first match the outstanding `feature_transaction`, then pass the manager-selected exact-length policy and incoming CRC validation, before it is cached or advances the probe.
+- A correlated `INVALID_ID` is passed to the manager. Only the initial DS5 `0x09` request may branch into the DS4 candidate sequence; only DS5 `0x70` may finish as non-Edge DS5.
+- Timeout and local-send retries now resend the current transaction's Report ID. Manager and transaction state are reset on control-channel teardown, ACL disconnect, force disconnect, controller switch, and bond clear.
+- DS4 reaches a distinct `BT_HID_STATE_DS4_READY`; main application handling explicitly leaves DS5 forwarding disabled. The Bluetooth interrupt callback drops input unless the state is DS5/Edge `CONNECTED`, and the existing DS5 output API refuses sends outside that state.
+- Host CI validates the pure manager/transaction/protocol modules, but does not compile the Bouffalo SDK-dependent `bt_hid_host.c` or `main.c`. A complete firmware build and hardware test are still required.
 
 ## USB re-enumeration findings
 
