@@ -2019,8 +2019,11 @@ int8_t bt_hid_host_get_cached_rssi(void)
 
 int bt_hid_host_send_output(const uint8_t *data, uint16_t len)
 {
-    /* This output encoder is DS5-specific; DS4 output routing is not enabled. */
-    if (hid_ctx.state != BT_HID_STATE_CONNECTED ||
+    /* DS4_READY permits only the separate DS4 0x11 output builder. The
+     * DS5 input/output callback remains gated to CONNECTED and is never used
+     * for DS4 reports. */
+    if ((hid_ctx.state != BT_HID_STATE_CONNECTED &&
+         hid_ctx.state != BT_HID_STATE_DS4_READY) ||
         !hid_ctx.intr_connected || !hid_ctx.conn || !data || len == 0)
         return -1;
 
