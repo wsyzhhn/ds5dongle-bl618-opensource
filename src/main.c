@@ -82,7 +82,7 @@ static bool usb_persona_runtime_ready = false;
 static usb_persona_step_t usb_persona_active_step = USB_PERSONA_STEP_NONE;
 static uint64_t usb_persona_detach_deadline_us = 0;
 static bool should_use_dse(void);
-static void usb_persona_request_async(usb_persona_t target);
+static void request_usb_persona_async(usb_persona_t target);
 static volatile bool prev_led_disabled = false;
 static volatile bool scan_after_disconnect = false;
 /* Deferred USB soft-disconnect: wait N seconds after BT disconnect before
@@ -383,7 +383,7 @@ static void on_hid_input(const uint8_t *data, uint16_t len)
     }
 }
 
-static void usb_persona_request_async(usb_persona_t target)
+static void request_usb_persona_async(usb_persona_t target)
 {
     uintptr_t key = bflb_irq_save();
     usb_persona_req_target = (uint8_t)target;
