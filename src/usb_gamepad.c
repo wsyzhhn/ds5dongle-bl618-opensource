@@ -636,17 +636,45 @@ static volatile uint8_t pending_payload[DS5_USB_INPUT_PAYLOAD_LEN];
 static volatile bool    pending_active = false;
 
 ATTR_TCM_SECTION
+/* Atomically reserve an IN endpoint before checking the quiesce gate a
+ * second time. If teardown wins first, no transfer is submitted; if this
+ * sender wins first, the busy flag keeps the drain barrier closed. */
+static bool usb_hid_submit_begin(volatile bool *busy)
+{
+    if (!__atomic_load_n(&usb_configured, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE))
+        return false;
+
+    if (__atomic_exchange_n(busy, true, __ATOMIC_ACQ_REL))
+        return false;
+
+    if (!__atomic_load_n(&usb_configured, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(busy, false, __ATOMIC_RELEASE);
+        return false;
+    }
+    return true;
+}
+
 static void try_send_pending(void)
 {
-    if (!pending_active || !usb_configured || usb_quiescing || ep_in_busy)
-         return;
+    if (!pending_active || !usb_hid_submit_begin(&ep_in_busy))
+        return;
+
+    /* Quiesce may have withdrawn the pending snapshot after the endpoint
+     * reservation. In that case release the reservation without submitting. */
+    if (!pending_active ||
+        __atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&ep_in_busy, false, __ATOMIC_RELEASE);
+        return;
+    }
+
     usb_in_buf[0] = DS5_USB_REPORT_ID_INPUT;
     memcpy(usb_in_buf + 1, (const void *)pending_payload,
            DS5_USB_INPUT_PAYLOAD_LEN);
-    ep_in_busy = true;
     int ret = usbd_ep_start_write(0, USB_GAMEPAD_EP_IN, usb_in_buf, 64);
     if (ret < 0) {
-        ep_in_busy = false;
+        __atomic_store_n(&ep_in_busy, false, __ATOMIC_RELEASE);
     } else if (!first_usb_send_logged) {
         first_usb_send_logged = true;
         LOG_INF("[USB] First input: [%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x]\n",
@@ -660,14 +688,14 @@ ATTR_TCM_SECTION
 static void hid_ep_in_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     (void)busid; (void)ep; (void)nbytes;
-    ep_in_busy = false;
+    __atomic_store_n(&ep_in_busy, false, __ATOMIC_RELEASE);
     try_send_pending();
 }
 
 static void kbd_ep_in_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     (void)busid; (void)ep; (void)nbytes;
-    kbd_ep_busy = false;
+    __atomic_store_n(&kbd_ep_busy, false, __ATOMIC_RELEASE);
     kbd_ep_busy_since_us = 0;
 }
 
@@ -678,9 +706,9 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
         usb_configured = true;
         /* Do not turn a bus event into a false transfer-completion witness
          * while persona teardown is waiting for the real endpoint callbacks. */
-        if (!usb_quiescing) {
-            ep_in_busy = false;
-            kbd_ep_busy = false;
+        if (!__atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&ep_in_busy, false, __ATOMIC_RELEASE);
+            __atomic_store_n(&kbd_ep_busy, false, __ATOMIC_RELEASE);
             kbd_ep_busy_since_us = 0;
         }
         LOG_INF("[USB-EVT] CONFIGURED — host enumeration complete!\n");
@@ -689,9 +717,9 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
         break;
     case USBD_EVENT_RESET:
         usb_configured = false;
-        if (!usb_quiescing) {
-            ep_in_busy = false;
-            kbd_ep_busy = false;
+        if (!__atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&ep_in_busy, false, __ATOMIC_RELEASE);
+            __atomic_store_n(&kbd_ep_busy, false, __ATOMIC_RELEASE);
             kbd_ep_busy_since_us = 0;
         }
         first_usb_send_logged = false;
@@ -793,10 +821,11 @@ void usb_gamepad_process_deferred(void)
 int usb_gamepad_init(usb_gamepad_output_cb_t output_cb)
 {
     output_callback = output_cb;
-    usb_quiescing = false;
-    usb_configured = false;
-    ep_in_busy = false;
-    kbd_ep_busy = false;
+    __atomic_store_n(&usb_quiescing, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&usb_configured, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&ep_in_busy, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&kbd_ep_busy, false, __ATOMIC_RELEASE);
+    kbd_ep_busy_since_us = 0;
     pending_active = false;
     memset(usb_in_buf, 0, sizeof(usb_in_buf));
     memset(kbd_buf, 0, sizeof(kbd_buf));
@@ -976,24 +1005,35 @@ void usb_gamepad_set_polling_rate(uint8_t mode)
 ATTR_TCM_SECTION
 int usb_gamepad_send_raw_input(const uint8_t *payload)
 {
-    if (payload == NULL || usb_quiescing)
+    if (payload == NULL ||
+        __atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE))
         return -1;
+
     memcpy((void *)pending_payload, payload, DS5_USB_INPUT_PAYLOAD_LEN);
+    if (__atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE))
+        return -1;
+
     pending_active = true;
+    if (__atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE)) {
+        pending_active = false;
+        return -1;
+    }
     try_send_pending();
     return 0;
 }
 
 bool usb_gamepad_is_ready(void)
 {
-    return usb_configured && !usb_quiescing && !ep_in_busy;
+    return __atomic_load_n(&usb_configured, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&ep_in_busy, __ATOMIC_ACQUIRE);
 }
 
 /* Stop producers first; the caller must poll until every submitted transfer
  * has delivered its completion callback before deinitializing CherryUSB/DC. */
 void usb_gamepad_begin_quiesce(void)
 {
-    usb_quiescing = true;
+    __atomic_store_n(&usb_quiescing, true, __ATOMIC_RELEASE);
     pending_active = false;
     pending_feature_rid = 0;
     if (set_report_queue)
@@ -1005,7 +1045,9 @@ bool usb_gamepad_is_quiesced(void)
 {
     /* EP0 is owned by CherryUSB rather than this app's endpoint callbacks.
      * Its public state must be back at SETUP (idle) before core teardown. */
-    return usb_quiescing && !ep_in_busy && !kbd_ep_busy &&
+    return __atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&ep_in_busy, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&kbd_ep_busy, __ATOMIC_ACQUIRE) &&
            usbd_get_ep0_next_state(0) == USBD_EP0_STATE_SETUP &&
            usb_audio_is_quiesced();
 }
@@ -1013,49 +1055,61 @@ bool usb_gamepad_is_quiesced(void)
 
 int usb_gamepad_send_kbd_report(const uint8_t *report, uint8_t len)
 {
-    if (!usb_configured || usb_quiescing || !kbd_registered || kbd_ep_busy)
+    if (!kbd_registered || !usb_hid_submit_begin(&kbd_ep_busy))
         return -1;
+    if (!kbd_registered ||
+        __atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&kbd_ep_busy, false, __ATOMIC_RELEASE);
+        return -1;
+    }
     kbd_buf[0] = 0x01; /* Report ID 1 = Keyboard */
     uint8_t copy = (len > 8) ? 8 : len;
     memcpy(kbd_buf + 1, report, copy);
     if (copy < 8)
         memset(kbd_buf + 1 + copy, 0, 8 - copy);
-    kbd_ep_busy = true;
     kbd_ep_busy_since_us = bflb_mtimer_get_time_us();
     int ret = usbd_ep_start_write(0, USB_KBD_EP_IN, kbd_buf, 9);
     if (ret < 0)
-        kbd_ep_busy = false;
+        __atomic_store_n(&kbd_ep_busy, false, __ATOMIC_RELEASE);
     return ret;
 }
 
 int usb_gamepad_send_consumer_report(uint16_t bits)
 {
-    if (!usb_configured || usb_quiescing || !kbd_registered || kbd_ep_busy)
+    if (!kbd_registered || !usb_hid_submit_begin(&kbd_ep_busy))
         return -1;
+    if (!kbd_registered ||
+        __atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&kbd_ep_busy, false, __ATOMIC_RELEASE);
+        return -1;
+    }
     kbd_buf[0] = 0x02; /* Report ID 2 = Consumer Control */
     kbd_buf[1] = bits & 0xFF; /* bit0=VolUp, bit1=VolDn, bit2=Mute */
-    kbd_ep_busy = true;
     kbd_ep_busy_since_us = bflb_mtimer_get_time_us();
     int ret = usbd_ep_start_write(0, USB_KBD_EP_IN, kbd_buf, 2);
     if (ret < 0)
-        kbd_ep_busy = false;
+        __atomic_store_n(&kbd_ep_busy, false, __ATOMIC_RELEASE);
     return ret;
 }
 
 int usb_gamepad_send_mouse_report(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel)
 {
-    if (!usb_configured || usb_quiescing || !kbd_registered || kbd_ep_busy)
+    if (!kbd_registered || !usb_hid_submit_begin(&kbd_ep_busy))
         return -1;
+    if (!kbd_registered ||
+        __atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&kbd_ep_busy, false, __ATOMIC_RELEASE);
+        return -1;
+    }
     kbd_buf[0] = 0x03; /* Report ID 3 = Mouse */
     kbd_buf[1] = buttons;
     kbd_buf[2] = (uint8_t)dx;
     kbd_buf[3] = (uint8_t)dy;
     kbd_buf[4] = (uint8_t)wheel;
-    kbd_ep_busy = true;
     kbd_ep_busy_since_us = bflb_mtimer_get_time_us();
     int ret = usbd_ep_start_write(0, USB_KBD_EP_IN, kbd_buf, 5);
     if (ret < 0)
-        kbd_ep_busy = false;
+        __atomic_store_n(&kbd_ep_busy, false, __ATOMIC_RELEASE);
     return ret;
 }
 
@@ -1063,12 +1117,15 @@ bool usb_gamepad_kbd_ready(void)
 {
     /* Timeout: if kbd_ep_busy has been set for >20ms without completion,
      * the host is not reading the endpoint. Force-clear to keep reporting. */
-    if (!usb_quiescing && kbd_ep_busy && kbd_ep_busy_since_us &&
+    if (!__atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&kbd_ep_busy, __ATOMIC_ACQUIRE) && kbd_ep_busy_since_us &&
         (bflb_mtimer_get_time_us() - kbd_ep_busy_since_us) > 20000ULL) {
-        kbd_ep_busy = false;
+        __atomic_store_n(&kbd_ep_busy, false, __ATOMIC_RELEASE);
         kbd_ep_busy_since_us = 0;
     }
-    return usb_configured && !usb_quiescing && kbd_registered && !kbd_ep_busy;
+    return __atomic_load_n(&usb_configured, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&usb_quiescing, __ATOMIC_ACQUIRE) &&
+           kbd_registered && !__atomic_load_n(&kbd_ep_busy, __ATOMIC_ACQUIRE);
 }
 
 /* ---------- HID class request callbacks (Feature Report forwarding) ---------- */
