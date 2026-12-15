@@ -32,6 +32,14 @@ Base: DS5 `master` at `f7e36e1fb13151a7e9d376fe2f74f29cca104185`
 - DS4 reaches a distinct `BT_HID_STATE_DS4_READY`; main application handling explicitly leaves DS5 forwarding disabled. The Bluetooth interrupt callback drops input unless the state is DS5/Edge `CONNECTED`, and the existing DS5 output API refuses sends outside that state.
 - Host CI validates the pure manager/transaction/protocol modules, but does not compile the Bouffalo SDK-dependent `bt_hid_host.c` or `main.c`. A complete firmware build and hardware test are still required.
 
+## DS5 USB producer quiesce and transfer drain — 2026-12-15
+
+- Added usb_gamepad_begin_quiesce() / usb_gamepad_is_quiesced() as a task-context shutdown barrier. Beginning quiesce rejects new gamepad, keyboard, consumer, mouse, HID GET_REPORT and SET_REPORT work; clears the pending input snapshot and deferred Feature request; and flushes queued old-persona Feature writes.
+- Added explicit tracking for the DS5 UAC ISO OUT read and ISO IN microphone write. The in-flight flags are set before endpoint submission, cleared on submission failure or the matching completion callback, and are deliberately not cleared merely because streaming is stopped.
+- usb_audio_quiesce() stops speaker/microphone producers while retaining in-flight flags. usb_gamepad_is_quiesced() remains false until HID IN, keyboard IN, speaker ISO OUT and microphone ISO IN submissions have all retired.
+- This is intentionally fail-closed: if the SDK/driver drops a completion callback or cannot prove endpoint retirement, the caller must not deinitialize USB. No forced timeout-clear is provided, because that would turn an unknown DMA/endpoint state into a false safe result.
+- Not yet wired to the persona state machine or runtime USB deinit/reinit. It tracks the application-visible transfers; it does not replace the SDK's endpoint-cancel completion witness and does not prove CherryUSB static class state can be safely re-registered.
+
 ## USB re-enumeration findings
 
 1. The DS5 USB layer currently calls `usbd_desc_register()`, registers audio/HID interfaces and endpoints, and calls `usbd_initialize()` from `usb_gamepad_init()`. Its current runtime soft-connect/disconnect only toggles the BL616 PHY UNPLUG bit; that does **not** rebuild descriptors or interface registrations.
