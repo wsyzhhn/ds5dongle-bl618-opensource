@@ -5,6 +5,7 @@
 static usb_uac_backend_ops_t backends[BACKEND_COUNT];
 static bool registered[BACKEND_COUNT];
 static usb_uac_persona_t active = USB_UAC_PERSONA_NONE;
+static bool quiesce_started;
 
 static bool valid(usb_uac_persona_t persona)
 {
@@ -16,10 +17,32 @@ bool usb_uac_register_backend(usb_uac_persona_t persona,
 {
     if (!valid(persona) || !ops || active == persona)
         return false;
-
     backends[persona] = *ops;
     registered[persona] = true;
     return true;
+}
+
+bool usb_uac_begin_quiesce(void)
+{
+    if (active == USB_UAC_PERSONA_NONE)
+        return true;
+    if (quiesce_started)
+        return true;
+    if (!backends[active].quiesce || !backends[active].is_quiesced)
+        return false;
+
+    quiesce_started = true;
+    backends[active].quiesce();
+    return true;
+}
+
+bool usb_uac_is_quiesced(void)
+{
+    if (active == USB_UAC_PERSONA_NONE)
+        return true;
+    if (!quiesce_started || !backends[active].is_quiesced)
+        return false;
+    return backends[active].is_quiesced();
 }
 
 bool usb_uac_select_backend(usb_uac_persona_t persona)
@@ -27,23 +50,19 @@ bool usb_uac_select_backend(usb_uac_persona_t persona)
     if (persona == active)
         return true;
 
-    /* A live backend must be explicitly deselected before another persona
-     * can become active. The USB lifecycle owner must quiesce the old audio
-     * engine, drain its transfers, and select NONE before selecting a new
-     * backend. This prevents an accidental DS4<->DS5 callback handoff while
-     * the old persona still owns endpoints or DMA buffers. */
     if (persona == USB_UAC_PERSONA_NONE) {
+        if (active != USB_UAC_PERSONA_NONE && !usb_uac_is_quiesced())
+            return false;
         active = USB_UAC_PERSONA_NONE;
+        quiesce_started = false;
         return true;
     }
 
-    if (active != USB_UAC_PERSONA_NONE)
+    if (active != USB_UAC_PERSONA_NONE || !valid(persona) ||
+        !registered[persona])
         return false;
-
-    if (!valid(persona) || !registered[persona])
-        return false;
-
     active = persona;
+    quiesce_started = false;
     return true;
 }
 
@@ -83,6 +102,5 @@ uint32_t usb_uac_dispatch_get_sampling_freq(uint8_t busid, uint8_t ep)
     if (active != USB_UAC_PERSONA_NONE &&
         backends[active].get_sampling_freq)
         return backends[active].get_sampling_freq(busid, ep);
-
     return 0;
 }
