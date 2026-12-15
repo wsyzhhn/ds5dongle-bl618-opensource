@@ -483,3 +483,8 @@ Porting rule:
 4. Only then add the DS4 UAC adapter and register it with the mandatory quiesce hooks.
 
 The runtime DS4 audio pipeline is also not yet present in this branch: the DS4 source uses separate SBC speaker-encode and microphone-decode tasks, DS4 Bluetooth output reports, and headset/mic state. The current main.c only creates the DS5 Opus tasks. The USB descriptor and UAC callback work must not be described as a working DS4 audio path until those task and Bluetooth routes are integrated.
+
+
+### UAC dispatcher blocks late stream opens during teardown — 2026-12-15
+
+The selected persona is now read through a volatile state field because USB class callbacks and lifecycle control run in different execution contexts. Once begin_quiesce() has closed the backend producer gate, the dispatcher also drops any late UAC open callback. This prevents a host SET_INTERFACE/open arriving during the PHY-detach window from reactivating the old persona's stream while the teardown barrier is being polled. Close and readback callbacks remain available. A host test exercises the late-open race.
