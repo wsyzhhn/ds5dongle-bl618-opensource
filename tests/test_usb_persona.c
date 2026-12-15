@@ -75,6 +75,8 @@ static void test_rejects_invalid_or_overlapping_requests(void)
     assert(step == USB_PERSONA_STEP_STOP_SUBMISSIONS);
     assert(!usb_persona_complete_step(&m, USB_PERSONA_STEP_PHY_DISCONNECT,
                                       true));
+    assert(!usb_persona_complete_step(&m, step, true));
+    assert(usb_persona_notify_quiesced(&m));
     assert(usb_persona_complete_step(&m, step, true));
     assert(usb_persona_request(&m, USB_PERSONA_DS4) == false);
 }
