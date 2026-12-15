@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdio.h>
 
 #define CONFIG_USB_HS 1
