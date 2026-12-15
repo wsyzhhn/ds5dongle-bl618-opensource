@@ -338,8 +338,8 @@ static void hid_tx_drain_one(void)
     int err = bt_l2cap_br_chan_send_cb(&hid_ctx.intr_chan.chan, buf,
                                         on_hid_output_sent, NULL);
     if (err < 0) {
+        /* The SDK BR send API consumes buf on every non-NULL return. */
         LOG_ERR("[HID] drain: send err=%d\n", err);
-        net_buf_unref(buf);
         app_tx_busy = false;
     }
     /* On success: app_tx_busy stays true until on_hid_output_sent fires */
