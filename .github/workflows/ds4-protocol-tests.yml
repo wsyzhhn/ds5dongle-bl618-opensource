@@ -69,3 +69,11 @@ jobs:
             -o /tmp/test_usb_persona
       - name: Run USB persona lifecycle tests
         run: /tmp/test_usb_persona
+
+      - name: Build USB endpoint cancel witness tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Isrc \
+            tests/test_usb_ep_cancel_witness.c \
+            -o /tmp/test_usb_ep_cancel_witness
+      - name: Run USB endpoint cancel witness tests
+        run: /tmp/test_usb_ep_cancel_witness
