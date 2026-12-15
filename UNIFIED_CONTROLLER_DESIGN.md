@@ -462,3 +462,24 @@ The UAC dispatcher host test covers persona-specific GET routing. A full firmwar
 ### UAC backend registration now requires a drain implementation — 2026-12-15
 
 A backend without both quiesce() and is_quiesced() is now rejected at registration time, rather than being allowed to register and failing only when teardown begins. This makes the transfer-drain contract mandatory for DS4, DS5 and Edge backends. A host test verifies that an incomplete backend cannot be registered.
+
+
+### DS4 audio adapter port gate: SDK endpoint cancellation is not present in the DS5 SDK fork — 2026-12-15
+
+A source-level comparison was made between the DS4 project's vendored BL USB V2 driver and the sqlCRT/bouffalo_sdk master driver currently required by this project.
+
+Observed facts:
+
+- The DS4 adapter's P0 platform contract calls usbd_ep_cancel() and usbd_ep_cancel_settled() for both ISO endpoints. It also depends on usbd_ep_close() and the F0 speaker guard hook.
+- The DS4 vendored drivers/lhal/src/bflb_usb_v2.c implements endpoint cancel, hardware-observed cancel witnesses, stale-completion suppression, submit/cancel serialization, and the F0 recovery guard. Its paired bflb_usb_v2_guard.h contains the pure witness and F0 policy.
+- The current sqlCRT/bouffalo_sdk master drivers/lhal/src/bflb_usb_v2.c is materially different and does not expose the DS4 cancel/witness API. The corresponding CherryUSB audio header does expose the Feature Unit GET_CUR callbacks, which are now routed by the application dispatcher.
+- Consequently, copying ds4_usb_audio.c into this application now would leave unresolved driver APIs and, more importantly, would falsely imply a safe endpoint-drain guarantee that the active SDK does not provide.
+
+Porting rule:
+
+1. Do not replace the DS5 SDK USB driver wholesale with the DS4 version; the DS5 fork contains independent changes.
+2. Port the endpoint-cancel/witness semantics into the DS5 SDK fork as a separately reviewed SDK change, preserving its existing driver changes.
+3. Add driver-level host tests for the pure cancel-witness/F0 policy and compile-time API checks.
+4. Only then add the DS4 UAC adapter and register it with the mandatory quiesce hooks.
+
+The runtime DS4 audio pipeline is also not yet present in this branch: the DS4 source uses separate SBC speaker-encode and microphone-decode tasks, DS4 Bluetooth output reports, and headset/mic state. The current main.c only creates the DS5 Opus tasks. The USB descriptor and UAC callback work must not be described as a working DS4 audio path until those task and Bluetooth routes are integrated.
