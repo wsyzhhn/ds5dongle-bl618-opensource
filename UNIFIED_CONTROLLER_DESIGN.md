@@ -383,3 +383,16 @@ Required integration shape:
 5. Register only the selected persona's UAC interfaces/endpoints and matching configuration descriptor. The persona switch must not reopen the DS4 UAC admission gate until the previous backend is fully quiesced and the new descriptors are registered.
 
 No DS4 audio adapter source has been added to the firmware target yet. This is intentional: adding the original file unchanged would be an immediate duplicate-symbol build failure, and adding it with blind renames would leave CherryUSB's global callbacks ambiguous. The next implementation unit is the single UAC callback dispatcher plus namespaced DS4 backend, followed by host tests for persona routing and interface/endpoint maps.
+
+## Persona-aware UAC callback dispatcher — 2026-12-15
+
+The firmware now owns one set of CherryUSB global UAC callbacks in `ds5_usb_audio.c`. Those callbacks dispatch through `usb_uac_dispatch.c` to a single selected backend (DS4, DS5, or DS5 Edge). The former DS5 callback bodies are now private `ds5_uac_*` functions and are registered as the DS5 backend by `usb_audio_register()`.
+
+The host-testable dispatcher:
+- rejects registration of NONE and invalid personas;
+- refuses to select an unregistered backend;
+- routes open/close, volume, mute and sampling-frequency callbacks only to the selected backend;
+- becomes inert when NONE is selected, returning sampling frequency 0;
+- permits backend selection changes without linking duplicate CherryUSB callback definitions.
+
+The DS5 backend remains the only backend currently registered by firmware runtime. No DS4 UAC adapter is registered yet, and the persona manager does not yet select this dispatcher. This change establishes callback ownership and routing; it does not claim DS4 audio is operational.
