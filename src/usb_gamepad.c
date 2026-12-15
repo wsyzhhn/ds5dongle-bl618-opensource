@@ -767,7 +767,7 @@ void usb_gamepad_process_deferred(void)
         LOG_INF("[USB] Remap profile %d saved to flash\n", usb_remap_save_profile);
     }
 
-    uint8_t frid = pending_feature_rid;
+    uint8_t frid = usb_quiescing ? 0 : pending_feature_rid;
     if (frid != 0) {
         pending_feature_rid = 0;
         bt_hid_host_get_feature(frid);
@@ -989,6 +989,8 @@ void usb_gamepad_begin_quiesce(void)
     usb_quiescing = true;
     pending_active = false;
     pending_feature_rid = 0;
+    if (set_report_queue)
+        xQueueReset(set_report_queue);
     usb_audio_quiesce();
 }
 
@@ -1018,7 +1020,7 @@ int usb_gamepad_send_kbd_report(const uint8_t *report, uint8_t len)
 
 int usb_gamepad_send_consumer_report(uint16_t bits)
 {
-    if (!usb_configured || !kbd_registered || kbd_ep_busy)
+    if (!usb_configured || usb_quiescing || !kbd_registered || kbd_ep_busy)
         return -1;
     kbd_buf[0] = 0x02; /* Report ID 2 = Consumer Control */
     kbd_buf[1] = bits & 0xFF; /* bit0=VolUp, bit1=VolDn, bit2=Mute */
@@ -1032,7 +1034,7 @@ int usb_gamepad_send_consumer_report(uint16_t bits)
 
 int usb_gamepad_send_mouse_report(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel)
 {
-    if (!usb_configured || !kbd_registered || kbd_ep_busy)
+    if (!usb_configured || usb_quiescing || !kbd_registered || kbd_ep_busy)
         return -1;
     kbd_buf[0] = 0x03; /* Report ID 3 = Mouse */
     kbd_buf[1] = buttons;
@@ -1056,7 +1058,7 @@ bool usb_gamepad_kbd_ready(void)
         kbd_ep_busy = false;
         kbd_ep_busy_since_us = 0;
     }
-    return usb_configured && kbd_registered && !kbd_ep_busy;
+    return usb_configured && !usb_quiescing && kbd_registered && !kbd_ep_busy;
 }
 
 /* ---------- HID class request callbacks (Feature Report forwarding) ---------- */
