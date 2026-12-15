@@ -26,6 +26,14 @@
 typedef void (*usb_gamepad_output_cb_t)(const uint8_t *data, uint16_t len);
 
 int usb_gamepad_init(usb_gamepad_output_cb_t output_cb);
+/* Persona lifecycle: register descriptors/interfaces, start or deinitialize
+ * CherryUSB, and reset state only after the old transfers are quiesced. */
+int usb_gamepad_register(usb_gamepad_output_cb_t output_cb);
+int usb_gamepad_start(void);
+int usb_gamepad_deinit(void);
+void usb_gamepad_reset_persona_state(void);
+bool usb_gamepad_take_detached_event(void);
+bool usb_gamepad_is_configured(void);
 
 /* Task-context only: stop HID/audio submissions and discard queued old-persona
  * Feature SET_REPORTs. Poll until all tracked transfers have completed.
