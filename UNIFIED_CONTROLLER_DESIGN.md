@@ -515,3 +515,10 @@ The DS4 primer is queued from usb_task rather than sent in the Bluetooth state c
 - It accepts report IDs `0x11..0x19`, enforces the 66-byte minimum (3-byte report header + 63-byte state block), exposes mic-audio presence for `0x12..0x19`, and applies the reference touch-count sanity check only to those audio-bearing variants.
 - Important behavior preserved: an invalid state block in an audio-bearing report suppresses state forwarding but does not suppress the mic-audio indication.
 - Added host tests for plain state, all audio-bearing IDs, touch-count boundary, invalid IDs, short packets, and null arguments. The decoder is not yet wired into the live USB path; DS4 USB persona/input forwarding remains gated until descriptor and runtime lifecycle integration are complete.
+
+
+## DS4 USB output-to-Bluetooth route prepared — 2026-12-15
+
+- The USB output callback now accepts DS4 report `0x05` only while the BT manager is in `DS4_READY`; DS5 report `0x02` remains accepted only while `ds5_connected`.
+- Task-context output dispatch keeps the 31-byte DS4 payload separate from the DS5 SetStateData encoder and calls the DS4 output builder, which creates the 78-byte BT `0x11` report with the DS4 outgoing CRC.
+- This prepares the application-side output route for the DS4 persona, but it is dormant until the DS4 USB HID interface is registered and configured. No DS4 persona enumeration or hardware output test is claimed.
