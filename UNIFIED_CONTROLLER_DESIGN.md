@@ -1,6 +1,6 @@
 # DS4 + DS5 Unified Firmware — Integration Notes
 
-Status: **Integration scaffolding in progress. DS4 protocol-only module, conservative input-report classifier, and tested single-request Feature transaction are present. Transaction correlation is wired into the DS5 handshake and DS5 primer/input are gated until CONNECTED. DS4 family probing/routing, USB persona switching, DS4 audio integration, and firmware build are not complete.**
+Status: **Integration scaffolding in progress. DS4 protocol-only module, conservative input-report classifier, tested single-request Feature transaction, and incoming Feature CRC validator are present. Transaction correlation and known DS5 Feature length/CRC checks are wired into the DS5 handshake; DS5 primer/input are gated until CONNECTED. DS4 family probing/routing, USB persona switching, DS4 audio integration, and firmware build are not complete.**
 
 Working branch: `feature/ds4-ds5-unified`  
 Base: DS5 `master` at `f7e36e1fb13151a7e9d376fe2f74f29cca104185`
@@ -230,7 +230,7 @@ A focused read of both reference `bt_hid_host.c` implementations and their proto
 - With one outstanding request, a HIDP HANDSHAKE can be associated with that request. Its status must complete or fail that transaction according to an explicit policy, but must never identify DS4 versus DS5. In particular, `INVALID_ID` for the DS5-only Edge probe is not proof of ordinary DS5 when the peer may be a DS4.
 - A Feature DATA response must match the outstanding requested report ID before it is cached as a handshake result or advances the sequence. A mismatched ID must be ignored for transaction purposes and must not refresh the deadline or move the state machine.
 - The DS4 protocol CRC helper (`ds4_crc32`) and DS5 helper (`ds5_crc32`) are used by the inspected protocol source to construct outbound Bluetooth reports. The inspected receive/cache paths retain trailing CRC bytes but do not validate them. The presence of a CRC helper and a trailing four-byte field is not evidence that the existing projects have a correct inbound Feature Report validator.
-- DS4's helper takes a 32-bit seed (`0x2060EFC3` for the feature form, as documented in its header); DS5's helper takes the first seed byte (`0x53`). Their source comments describe the DS4 seed as the equivalent `0x53` formulation. This is useful for implementing a shared CRC primitive, but the exact inbound CRC byte coverage and payload boundaries still need independent confirmation before accepting a Feature DATA response as identity evidence.
+- The local DS4/DS5 `0x53` seed helpers are used when sending SET_REPORT(Feature) packets (the HIDP transaction header is `0x53`). They are not the receive-side CRC seed. The receive-side DATA|FEATURE transaction header is `0xA3`; the Linux PlayStation HID driver independently defines `PS_FEATURE_CRC32_SEED` as `0xA3` and validates the returned report ID plus payload, excluding the trailing four CRC bytes. See the source cross-check below.
 
 **Implementation consequence:** model each request as a transaction with at least `requested_report_id`, `pending`, `send_retry_count`, `response_deadline`, and a terminal result. Distinguish (1) local send failure, (2) matching HIDP HANDSHAKE status, (3) matching Feature DATA, (4) mismatched Feature DATA, and (5) response timeout. Only (3), after report-specific length/CRC/semantic validation, can provide positive family evidence. The timeout must be serviced from task context or a safe periodic callback; it must not be conflated with the existing send-queue retry flag.
 
@@ -267,3 +267,18 @@ The early DS5 `0x32` primer callback has been removed from the L2CAP interrupt-c
 - [x] Removed both pre-confirmation DS5 primer sends; the primer is now sent from the CONNECTED callback only. DS5 input is ignored until CONNECTED and must match the full `0x31` report shape.
 - [ ] No full BL616/BL618 firmware compile has been run. The host CI does not compile `bt_hid_host.c` or `main.c` against the Bouffalo SDK.
 - [ ] DS4 is not yet supported at runtime. A DS4 rejecting the DS5 Feature probe currently fails closed and disconnects; the next step is to implement the validated DS4 bootstrap and a controller-neutral manager.
+
+### Incoming Feature Report CRC/length validation — 2026-12-15
+
+A cross-check against the Linux kernel PlayStation HID driver resolved the receive-side CRC ambiguity:
+
+- `drivers/hid/hid-playstation.c` defines `PS_FEATURE_CRC32_SEED` as `0xA3`, the HIDP DATA|FEATURE transaction byte. Its `ps_check_crc32()` first feeds the seed byte into CRC32, then feeds the report bytes; `ps_get_report()` checks the final four bytes as a little-endian CRC over the preceding report bytes, including the Report ID.
+- The same source defines DS4 Bluetooth calibration Feature Report `0x05` as 41 bytes total, and DualSense Feature Reports `0x05` = 41 bytes, `0x09` = 20 bytes, and `0x20` = 64 bytes. These are complete report sizes including Report ID and trailing CRC.
+- This clarifies an important direction distinction: the projects' `0x53` CRC seed is for outgoing HIDP SET_REPORT(Feature); incoming DATA|FEATURE uses `0xA3`. The two seeds are not interchangeable.
+- Added `src/feature_report_validate.c/.h`. It checks Report ID, exact size where known, and incoming CRC. For reports whose exact size has not yet been established (currently DS5 `0x22` and Edge probe `0x70`), the caller can request generic minimum-length plus CRC validation without treating the length as proven.
+- The live DS5 handshake now validates `0x09` at 20 bytes, `0x20` at 64 bytes, and `0x05` at 41 bytes; other requested Feature IDs must still pass the incoming CRC check before being cached or advancing the sequence.
+- Host tests cover DS4 `0x05` (41 bytes), DS5 `0x09` (20 bytes), DS5 `0x20` (64 bytes), generic-length CRC validation, wrong ID/length, and corrupted payload/CRC.
+
+Reference: [Linux kernel hid-playstation.c](https://github.com/torvalds/linux/blob/master/drivers/hid/hid-playstation.c), especially `PS_FEATURE_CRC32_SEED`, `ps_check_crc32()`, and `ps_get_report()`.
+
+**Verification boundary:** GitHub Actions run `49455157004` passed all four host test groups. It does not compile the live BL616/BL618 application against the Bouffalo SDK, and no controller hardware has been tested. DS4 runtime probing is still not implemented.
