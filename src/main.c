@@ -539,11 +539,21 @@ static void on_hid_state(enum bt_hid_host_state state)
 
 static void on_usb_output(const uint8_t *data, uint16_t len)
 {
-    if (!ds5_connected || len < 2)
+    enum bt_hid_host_state state = bt_hid_host_get_state();
+
+    if (!data || len < 2)
         return;
 
-    if (data[0] != DS5_USB_REPORT_ID_OUTPUT)
+    if (state == BT_HID_STATE_DS4_READY) {
+        if (data[0] != DS4_USB_OUTPUT_REPORT_ID ||
+            len < (DS4_USB_OUTPUT_PAYLOAD_SIZE + 1))
+            return;
+    } else if (ds5_connected) {
+        if (data[0] != DS5_USB_REPORT_ID_OUTPUT)
+            return;
+    } else {
         return;
+    }
 
     uint8_t msg[USB_OUTPUT_BUF_SZ];
     uint16_t copy = (len <= USB_OUTPUT_BUF_SZ) ? len : USB_OUTPUT_BUF_SZ;
@@ -895,7 +905,19 @@ static void bt_task(void *arg)
             }
         }
 
-        if (ds5_connected) {
+        if (bt_hid_host_get_state() == BT_HID_STATE_DS4_READY) {
+            /*
+             * DS4 USB report 0x05 uses a different 31-byte payload and BT
+             * report 0x11 framing/CRC. Keep it out of the DS5 SetStateData
+             * encoder and forward only from the task context.
+             */
+            while (xQueueReceive(output_queue, usb_out, 0) == pdTRUE) {
+                if (usb_out[0] == DS4_USB_OUTPUT_REPORT_ID) {
+                    ds4_send_output_payload(usb_out + 1,
+                                            DS4_USB_OUTPUT_PAYLOAD_SIZE);
+                }
+            }
+        } else if (ds5_connected) {
             /* Push UAC volume/mute changes to controller immediately */
             if (state_mgr_vol_dirty()) {
                 state_mgr_vol_ack();
