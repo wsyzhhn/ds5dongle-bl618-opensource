@@ -114,7 +114,7 @@ void ds4_set_output_hdr2(uint8_t value)
 
 static bool send_ds4_primer(void)
 {
-    uint8_t payload[DS4_BT_OUTPUT_PAYLOAD_SIZE] = {0};
+    uint8_t payload[DS4_USB_OUTPUT_PAYLOAD_SIZE] = {0};
 
     /* Match the original DS4 dongle's initial gold lightbar. */
     payload[0] = 0x02;
