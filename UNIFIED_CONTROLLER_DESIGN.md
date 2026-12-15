@@ -599,3 +599,26 @@ The DS4 R04 TX discipline has now been ported into the DS5 HID host while retain
 2. Connect the DS4 UAC adapter/session path to `usb_uac_dispatch`; the dispatcher scaffold alone is not a completed audio path.
 3. Validate DS4 and DS5 end-to-end on the actual BL616/BL618 hardware, including output back-pressure, channel reconnect, Edge setup, and audio.
 4. Build the additional BL618 board target(s) actually used by the project; the current CI firmware job covers LCTech BL616 Full-Speed only.
+
+
+## 2026-12-15 USB persona lifecycle runtime
+
+The CherryUSB lifecycle has been split into register/start/deinitialize operations and is now driven by the existing `usb_persona` state machine.
+
+- `usb_gamepad_register()` restores an immutable descriptor template, registers interfaces and endpoints, and prepares the current DS5/Edge descriptor.
+- `usb_gamepad_start()` initializes the device controller and reports initialization errors.
+- `usb_gamepad_deinit()` refuses to deinitialize until HID EP0/IN and the active UAC backend report quiesced; then calls `usbd_deinitialize()` and releases the UAC backend selection.
+- USB disconnect events are recorded for the manager. A 100 ms detach fallback covers controllers that do not emit a device-side DISCONNECTED event for software UNPLUG.
+- The USB task now drives STOP_SUBMISSIONS -> PHY_DISCONNECT -> WAIT_DETACH -> USBD_DEINIT -> RESET_APP_STATE -> REGISTER_DESCRIPTORS -> USBD_INIT -> WAIT_CONFIGURED.
+- DS5 standard/Edge switching now uses this lifecycle rather than rebooting the whole MCU. The previous DSE-detection system-reset path was removed.
+- Descriptor templates are restored before every registration, preventing a previous no-keyboard configuration's shortened wTotalLength/interface count from leaking into the next enumeration.
+- DS4 requests are intentionally rejected/fail-closed until a real DS4 HID descriptor/report handler and UAC backend are registered. This is not yet a DS4-capable runtime.
+
+### Validation
+
+GitHub Actions run `49495631555` passed all three jobs: host tests, BL616 Full-Speed firmware build, and BL616 High-Speed firmware build. Artifacts:
+
+- `ds4-ds5-unified-bl616-fs` — 547,439 bytes, SHA-256 `cf3393a3ff134d8f8dd8734723e4a958444392672ab183b5fc21c710582dab24`.
+- `ds4-ds5-unified-bl616-hs` — 547,458 bytes, SHA-256 `8df2339d7527213c083992358075b8bac3c36941d8e9e6c6aa3dbbea2b8047ea`.
+
+Both artifacts expire 2026-12-29. These are compile/package validations, not USB host interoperability or hardware audio tests.
