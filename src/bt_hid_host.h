@@ -53,7 +53,10 @@ enum bt_hid_host_state {
 typedef void (*bt_hid_input_cb_t)(const uint8_t *data, uint16_t len);
 typedef void (*bt_hid_state_cb_t)(enum bt_hid_host_state state);
 struct bt_hid_host_config {
+    /* DS5/Edge input callback; never receives DS4 wire reports. */
     bt_hid_input_cb_t  input_cb;
+    /* DS4 callback; bytes exclude the HIDP transport header. */
+    bt_hid_input_cb_t  ds4_input_cb;
     bt_hid_state_cb_t  state_cb;
     uint16_t           target_vid;
     uint16_t           target_pid;
