@@ -457,3 +457,8 @@ The existing global CherryUSB callbacks now expose the dispatcher's volume/mute 
 - This preserves the DS4 adapter's requirement that host SET_CUR/GET_CUR round trips reflect the accepted value, and avoids a DS5 regression when the new global GET callbacks are enabled.
 
 The UAC dispatcher host test covers persona-specific GET routing. A full firmware build is still required to confirm the pinned SDK's exact callback linkage and target compiler behavior.
+
+
+### UAC backend registration now requires a drain implementation — 2026-12-15
+
+A backend without both quiesce() and is_quiesced() is now rejected at registration time, rather than being allowed to register and failing only when teardown begins. This makes the transfer-drain contract mandatory for DS4, DS5 and Edge backends. A host test verifies that an incomplete backend cannot be registered.
