@@ -350,25 +350,26 @@ void usbd_audio_open(uint8_t busid, uint8_t intf)
         bflb_irq_restore(key);
         return;
     }
-    if (intf == USB_AUDIO_INTF_STREAM)
+    if (intf == USB_AUDIO_INTF_STREAM) {
         stream_active = true;
-    else if (intf == USB_AUDIO_INTF_MIC)
+        pcm_write_pos = 0;
+        pcm_write_idx = 0;
+        pcm_ready = false;
+    } else if (intf == USB_AUDIO_INTF_MIC) {
         mic_active = true;
+        mic_ring_wr = 0;
+        mic_ring_rd = 0;
+    }
     bflb_irq_restore(key);
 
     if (intf == USB_AUDIO_INTF_STREAM) {
         LOG_INF("[AUDIO] Speaker stream opened\n");
-        pcm_write_pos = 0;
-        pcm_write_idx = 0;
-        pcm_ready = false;
         state_mgr_set_spk_active(true);
         audio_out_start_read(busid);
         if (!audio_out_read_pending)
             LOG_ERR("[AUDIO] initial ep_start_read failed\n");
     } else if (intf == USB_AUDIO_INTF_MIC) {
         LOG_INF("[AUDIO] Mic stream opened\n");
-        mic_ring_wr = 0;
-        mic_ring_rd = 0;
         audio_set_mic_active(true);
         mic_send_next(busid);
     }
@@ -473,8 +474,11 @@ const uint8_t *usb_audio_get_desc(uint16_t *len)
 bool usb_audio_is_active(void)
 {
     uintptr_t key = bflb_irq_save();
+    bool quiescing = audio_quiescing;
     bool active = stream_active;
     bflb_irq_restore(key);
+    if (quiescing)
+        return false;
     if (active)
         return true;
     if (audio_last_active_us == 0)
@@ -511,23 +515,27 @@ void usb_audio_stop(void)
     uintptr_t key = bflb_irq_save();
     bool was_active = stream_active;
     stream_active = false;
-    bflb_irq_restore(key);
-    if (was_active)
-        LOG_INF("[AUDIO] usb_audio_stop\n");
     pcm_write_pos = 0;
     pcm_write_idx = 0;
     pcm_ready = false;
+    bflb_irq_restore(key);
+    if (was_active)
+        LOG_INF("[AUDIO] usb_audio_stop\n");
     state_mgr_set_spk_active(false);
 }
 
 bool usb_audio_read(int16_t *out)
 {
-    if (!pcm_ready)
+    uintptr_t key = bflb_irq_save();
+    if (!pcm_ready || audio_quiescing) {
+        bflb_irq_restore(key);
         return false;
+    }
 
     pcm_read_idx = pcm_write_idx ^ 1;
     memcpy(out, pcm_buf[pcm_read_idx], PCM_BUF_BYTES);
     pcm_ready = false;
+    bflb_irq_restore(key);
     return true;
 }
 
@@ -539,20 +547,24 @@ void *usb_audio_get_semaphore(void)
 /* ---- Mic ring buffer write (called from audio_task) ---- */
 void usb_audio_mic_write(const int16_t *samples, uint32_t count)
 {
+    /* The whole ring publication shares the IRQ lock with mic_stop/quiesce.
+     * A stop can therefore never reset indices while this producer is active. */
     uintptr_t key = bflb_irq_save();
-    bool active = mic_active && !audio_quiescing;
-    bflb_irq_restore(key);
-    if (!active) return;
+    if (!mic_active || audio_quiescing) {
+        bflb_irq_restore(key);
+        return;
+    }
     for (uint32_t i = 0; i < count; i++) {
         uint32_t wr = mic_ring_wr;
         uint32_t next = (wr + 1) % MIC_RING_SIZE;
         if (next == mic_ring_rd)
-            break;  /* ring full, drop remainder of this frame */
+            break;
         uint32_t idx = wr * USB_AUDIO_MIC_CHANNELS;
-        mic_ring[idx]     = samples[i * 2];
+        mic_ring[idx] = samples[i * 2];
         mic_ring[idx + 1] = samples[i * 2 + 1];
         mic_ring_wr = next;
     }
+    bflb_irq_restore(key);
 }
 
 bool usb_audio_mic_is_active(void)
@@ -567,7 +579,7 @@ void usb_audio_mic_stop(void)
 {
     uintptr_t key = bflb_irq_save();
     mic_active = false;
-    bflb_irq_restore(key);
     mic_ring_wr = 0;
     mic_ring_rd = 0;
+    bflb_irq_restore(key);
 }
