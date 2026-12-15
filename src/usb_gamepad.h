@@ -27,6 +27,11 @@ typedef void (*usb_gamepad_output_cb_t)(const uint8_t *data, uint16_t len);
 
 int usb_gamepad_init(usb_gamepad_output_cb_t output_cb);
 
+/* Begin stopping HID/audio submissions and poll until all tracked transfers
+ * have completed. Never deinitialize USB while this returns false. */
+void usb_gamepad_begin_quiesce(void);
+bool usb_gamepad_is_quiesced(void);
+
 int usb_gamepad_send_raw_input(const uint8_t *payload);
 bool usb_gamepad_is_ready(void);
 int  usb_gamepad_send_kbd_report(const uint8_t *report, uint8_t len);
