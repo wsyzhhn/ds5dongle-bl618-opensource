@@ -8,6 +8,11 @@ static void run_step(usb_persona_manager_t *m, usb_persona_step_t expected)
     usb_persona_step_t step = usb_persona_next_step(m);
     assert(step == expected);
     assert(usb_persona_next_step(m) == USB_PERSONA_STEP_NONE);
+    if (step == USB_PERSONA_STEP_STOP_SUBMISSIONS) {
+        assert(!usb_persona_complete_step(m, step, true));
+        assert(m->phase == USB_PERSONA_PHASE_QUIESCE);
+        assert(usb_persona_notify_quiesced(m));
+    }
     assert(usb_persona_complete_step(m, step, true));
 }
 
