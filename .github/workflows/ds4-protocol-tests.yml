@@ -44,6 +44,12 @@ jobs:
             -o /tmp/test_feature_transaction
       - name: Run feature transaction tests
         run: /tmp/test_feature_transaction
+      - name: Build DS4 USB descriptor tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Isrc \
+            tests/test_ds4_usb_descriptors.c -o /tmp/test_ds4_usb_descriptors
+      - name: Run DS4 USB descriptor tests
+        run: /tmp/test_ds4_usb_descriptors
       - name: Build USB persona lifecycle tests
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Isrc \
