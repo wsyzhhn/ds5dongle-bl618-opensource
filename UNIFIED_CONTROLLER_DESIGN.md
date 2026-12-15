@@ -237,3 +237,11 @@ A focused read of both reference `bt_hid_host.c` implementations and their proto
 No firmware runtime code was changed by this audit. This is deliberate: the source confirms that the existing tick cannot serve as a response timeout, and neither reference implementation currently supplies a verified inbound Feature CRC check to reuse.
 
 **Timeout nuance from `main.c`:** both reference applications also enforce a global 10-second timeout measured from entry into HANDSHAKE; if the whole sequence has not completed, the application disconnects the controller. This is a useful fail-closed watchdog, but it is not a per-request timer: it does not identify which Report ID is pending, does not retry a lost response, and does not distinguish a slow valid response from a dead request. The unified state machine should retain a total handshake watchdog while adding per-request deadlines and bounded retries, so stale/mismatched packets cannot extend the total initialization indefinitely.
+
+### Pure HID Feature transaction primitive added — 2026-12-15
+
+Added `src/feature_transaction.c/.h` as a transport-independent building block for the unified host. It tracks one outstanding Report ID, requires DATA Report ID equality, associates a HIDP HANDSHAKE only with the active request, supports bounded local-send retries and response-timeout retries, and uses wrap-safe 32-bit tick deadlines. A mismatched DATA packet leaves the pending request and its original deadline unchanged.
+
+Host tests cover matching and mismatching DATA, HANDSHAKE correlation without identity inference, local submission retry budget, response timeout retry/failure, tick wraparound, busy-request rejection, and cancellation. The new module is included in the firmware CMake source list and the host CI workflow.
+
+**Scope boundary:** this is currently an isolated tested primitive, not yet connected to `bt_hid_host.c`. The live DS4/DS5 handshake callbacks still have their original weak response correlation until the next integration step. The module also does not decide which HIDP HANDSHAKE status is acceptable, validate any controller-specific Feature payload/CRC, or choose the DS4/DS5 request sequence; those decisions belong in the controller manager after the wire-format evidence is complete.
