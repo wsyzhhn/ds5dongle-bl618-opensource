@@ -1289,6 +1289,7 @@ static void usb_task(void *arg)
     }
 
     uint8_t raw_report[DS5_BT_INPUT_REPORT_SIZE];
+    uint8_t ds4_usb_report[DS4_USB_INPUT_REPORT_SIZE];
     uint64_t last_activity_us = bflb_mtimer_get_time_us();
     uint64_t last_input_us    = bflb_mtimer_get_time_us();
     bool inactive_disconnected = false;
@@ -1370,7 +1371,16 @@ static void usb_task(void *arg)
             usb_fwd_count = 0;
         }
 
-        TickType_t wait = pdMS_TO_TICKS(10);
+        /* DS4 has its own native 64-byte USB report path. Keep it isolated
+         * from the DS5 remap/audio/report-layout pipeline. */
+        bool ds4_persona_active =
+            (usb_persona_mgr.active == USB_PERSONA_DS4);
+        if (ds4_persona_active &&
+            xQueueReceive(ds4_input_queue, ds4_usb_report, 0) == pdTRUE) {
+            (void)usb_gamepad_send_ds4_input_report(ds4_usb_report);
+        }
+
+        TickType_t wait = pdMS_TO_TICKS(ds4_persona_active ? 1 : 10);
         if (xQueueReceive(input_queue, raw_report, wait) == pdTRUE) {
             last_input_us = bflb_mtimer_get_time_us();
             usb_fwd_count++;
