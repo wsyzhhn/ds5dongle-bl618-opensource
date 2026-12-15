@@ -396,3 +396,16 @@ The host-testable dispatcher:
 - permits backend selection changes without linking duplicate CherryUSB callback definitions.
 
 The DS5 backend remains the only backend currently registered by firmware runtime. No DS4 UAC adapter is registered yet, and the persona manager does not yet select this dispatcher. This change establishes callback ownership and routing; it does not claim DS4 audio is operational.
+
+
+### UAC backend handoff is now fail-closed — 2026-12-15
+
+The persona dispatcher now enforces an explicit inactive boundary:
+
+- A selected backend cannot be overwritten while active.
+- A live DS4/DS5 backend cannot be switched directly to another persona.
+- The lifecycle owner must select USB_UAC_PERSONA_NONE after the old backend has been quiesced and its transfers drained, then select the new registered backend.
+- Calls received while NONE is selected are dropped; sampling-frequency queries return 0.
+- Host tests cover direct-switch rejection, active-backend replacement rejection, NONE gating, and a legal DS4 → NONE → DS5 handoff.
+
+This is a guardrail, not runtime persona integration. The USB lifecycle manager still does not own this handoff, and no DS4 UAC backend is registered by the firmware.
