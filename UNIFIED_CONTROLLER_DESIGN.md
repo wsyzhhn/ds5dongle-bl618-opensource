@@ -49,6 +49,13 @@ Base: DS5 `master` at `f7e36e1fb13151a7e9d376fe2f74f29cca104185`
 - The DS4 vendor's CherryUSB core and BL616 USB driver have material changes compared with the DS5 SDK files already inspected.
 - Do not copy the entire DS4 SDK over the DS5 SDK. First compare the exact SDK base revisions and port only the required patches, preserving DS5-specific changes. The reverse choice (DS4 vendor as the base) also requires proving it contains all DS5-required SDK changes.
 
+## USB persona lifecycle abstraction — 2026-12-15
+
+- [x] Added SDK-free `usb_persona.c/.h` with explicit DS4, DS5 and DS5 Edge identities and a serialized switch sequence: stop submissions → PHY disconnect → wait for host detach → CherryUSB/DC deinit → reset app-owned state → register the selected descriptors → initialize USB → PHY reconnect → wait for host CONFIGURED.
+- [x] The manager disables persona-specific submissions from the moment a switch is requested and only publishes the new active persona after the CONFIGURED event. Any failed synchronous step enters a fail-closed state with no active persona.
+- [x] Added host tests for the complete DS5→DS4 path, asynchronous detach/configured gates, overlapping request rejection, mismatched completion rejection, same-persona no-op, and fail-closed behavior.
+- [ ] This is a tested lifecycle state machine only. It is not yet called by `usb_gamepad.c` or `main.c`; actual USB teardown/re-registration, timeout handling, endpoint cancellation and class/audio cleanup remain unimplemented pending SDK lifecycle verification.
+
 ## Planned implementation sequence
 
 ### Phase 0 — audit (current)
