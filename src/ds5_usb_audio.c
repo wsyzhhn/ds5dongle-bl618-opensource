@@ -439,6 +439,8 @@ static const usb_uac_backend_ops_t ds5_uac_ops = {
     .set_volume = ds5_uac_set_volume,
     .set_mute = ds5_uac_set_mute,
     .get_sampling_freq = ds5_uac_get_sampling_freq,
+    .quiesce = usb_audio_quiesce,
+    .is_quiesced = usb_audio_is_quiesced,
 };
 
 void usbd_audio_open(uint8_t busid, uint8_t intf)
