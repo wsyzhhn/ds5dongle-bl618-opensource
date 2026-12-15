@@ -16,7 +16,6 @@ typedef enum {
     FEATURE_TXN_UNEXPECTED = 0,
     FEATURE_TXN_DATA_MATCH,
     FEATURE_TXN_DATA_MISMATCH,
-    FEATURE_TXN_HANDSHAKE,
     FEATURE_TXN_HANDSHAKE_TOLERATED,
     FEATURE_TXN_HANDSHAKE_REJECTED,
     FEATURE_TXN_SEND_RETRY,
@@ -54,7 +53,7 @@ feature_txn_result_t feature_txn_on_data(feature_transaction_t *txn,
                                          uint8_t response_report_id);
 
 /* With one outstanding request, a HIDP HANDSHAKE belongs to that request.
- * The caller must interpret its status; it is not controller identity data. */
+ * Only the specified status for the specified Report ID is tolerated. */
 feature_txn_result_t feature_txn_on_handshake(feature_transaction_t *txn,
                                               uint8_t status,
                                               uint8_t tolerated_status,
