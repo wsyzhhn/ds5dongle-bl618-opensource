@@ -1,6 +1,6 @@
 # DS4 + DS5 Unified Firmware — Integration Notes
 
-Status: **Phase 0 audit / branch setup. No protocol code has been merged yet. No firmware build has been run.**
+Status: **Integration scaffolding in progress. DS4 protocol-only module and conservative DS4/DS5 input-report classifier are present with passing host tests. Runtime dispatch, USB persona switching, audio integration, and firmware build are not complete.**
 
 Working branch: `feature/ds4-ds5-unified`  
 Base: DS5 `master` at `f7e36e1fb13151a7e9d376fe2f74f29cca104185`
@@ -47,7 +47,8 @@ Base: DS5 `master` at `f7e36e1fb13151a7e9d376fe2f74f29cca104185`
 - [x] Confirm CherryUSB has a deinitialize API in the DS5 SDK.
 - [ ] Compare DS5 SDK fork against DS4 vendored SDK at file/patch level.
 - [ ] Audit class INIT/DEINIT callbacks, audio globals, endpoint cancellation, and controller USB DC init/deinit.
-- [ ] Confirm Bluetooth feature-report probing can distinguish DS4, DS5 and Edge before USB enumeration.
+- [x] Confirm that DS5 handshake INVALID_ID is not a safe generic model discriminator; input report IDs provide the first reliable DS4/DS5 split.
+- [ ] Verify DS5 Edge Feature Report 0x70 response length, CRC, and semantics before using it as an Edge discriminator.
 
 ### Phase 1 — USB lifecycle abstraction
 - Add a single USB persona owner that serializes teardown/rebuild/reconnect.
@@ -103,7 +104,7 @@ The two SDK trees are not just different copies of the same small patch set:
 - [x] Added `src/ds4_protocol.c` to the DS5 application's CMake source list.
 - [ ] No DS4 Bluetooth callback, USB descriptor, USB audio, codec, or output-report path has been connected yet.
 - [ ] No firmware compile has been run. The import is source-level only and must pass the normal BL616 build before it is treated as compile-verified.
-- [ ] Add host-side protocol tests for DS4 CRC, output report construction, calibration byte reordering, and neutral-input boundary cases before enabling runtime dispatch.
+- [x] Add host-side protocol tests for DS4 CRC, output report construction, calibration byte reordering, neutral-input boundary cases, and conservative input-report classification before enabling runtime dispatch.
 
 The imported DS4 protocol files retain their original `ds4_*` symbols and `DS4_*` constants, so they do not collide with the existing `ds5_*` API. They are currently compiled but not called; no runtime behavior is intentionally changed by this step.
 
