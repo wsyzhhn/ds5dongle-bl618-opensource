@@ -44,6 +44,13 @@ jobs:
             -o /tmp/test_feature_transaction
       - name: Run feature transaction tests
         run: /tmp/test_feature_transaction
+      - name: Build DS4 audio protocol core tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -DP0_HOST_TEST -Isrc \
+            tests/test_ds4_audio_proto.c src/ds4_audio_proto.c \
+            -o /tmp/test_ds4_audio_proto
+      - name: Run DS4 audio protocol core tests
+        run: /tmp/test_ds4_audio_proto
       - name: Build DS4 USB descriptor tests
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Isrc \
