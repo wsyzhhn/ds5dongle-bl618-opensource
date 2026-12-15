@@ -32,6 +32,27 @@ static controller_manager_event_t request(
     return CONTROLLER_MANAGER_EVENT_NEXT_REQUEST;
 }
 
+uint16_t controller_manager_expected_length(const controller_manager_t *manager)
+{
+    if (!manager)
+        return 0;
+    switch (manager->state) {
+    case CONTROLLER_MANAGER_PROBE_DS5_PAIRING: return DS5_PAIRING_REPORT_LEN;
+    case CONTROLLER_MANAGER_PROBE_DS5_FIRMWARE: return DS5_FIRMWARE_REPORT_LEN;
+    case CONTROLLER_MANAGER_PROBE_DS5_CALIBRATION: return DS5_CALIBRATION_REPORT_LEN;
+    case CONTROLLER_MANAGER_PROBE_DS4_CALIBRATION: return DS4_CALIBRATION_REPORT_LEN;
+    case CONTROLLER_MANAGER_PROBE_DS4_FIRMWARE: return DS4_FIRMWARE_REPORT_LEN;
+    case CONTROLLER_MANAGER_PROBE_DS4_PERUNIT: return DS4_PERUNIT_REPORT_LEN;
+    default: return 0; /* 0x22 and 0x70 currently have no proven exact size. */
+    }
+}
+
+bool controller_manager_requires_crc(const controller_manager_t *manager)
+{
+    return !manager ||
+           manager->state != CONTROLLER_MANAGER_PROBE_DS4_FIRMWARE;
+}
+
 void controller_manager_reset(controller_manager_t *manager)
 {
     if (manager)
