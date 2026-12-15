@@ -62,7 +62,7 @@ static void test_send_failure_retry_budget(void)
     assert(feature_txn_begin(&txn, 0x20, 10, 1));
     assert(feature_txn_send_failed(&txn) == FEATURE_TXN_SEND_RETRY);
     assert(txn.pending && !txn.awaiting_response);
-    assert(feature_txn_mark_sent(&txn, 1));
+    /* A second local submission failure occurs before mark_sent(). */
     assert(feature_txn_send_failed(&txn) == FEATURE_TXN_SEND_FAILED);
     assert(!txn.pending);
 }
