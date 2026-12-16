@@ -19,4 +19,9 @@
 size_t ds4_usb_build_config_descriptor(uint8_t *dst, size_t capacity,
                                        uint8_t gamepad_interval);
 
+/* Audio-free DS4 HID configuration: one interface, one interrupt IN EP. */
+size_t ds4_usb_build_hid_only_config_descriptor(uint8_t *dst,
+                                                size_t capacity,
+                                                uint8_t gamepad_interval);
+
 #endif
