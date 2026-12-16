@@ -519,16 +519,16 @@ static void on_hid_state(enum bt_hid_host_state state)
         if (ever_connected) {
             if (usb_deferred_disc_us) {
                 usb_deferred_disc_us = 0;
-                LOG_INF("[MAIN] Deferred USB disconnect cancelled; DS4 reconnected\\n");
+                LOG_INF("[MAIN] Deferred USB disconnect cancelled; DS4 reconnected\n");
             } else {
                 usb_replug_pending = true;
-                LOG_INF("[MAIN] USB replug queued for DS4 persona\\n");
+                LOG_INF("[MAIN] USB replug queued for DS4 persona\n");
             }
         }
         ever_connected = true;
         if (!conn_led_off)
             led_status_set(LED_GREEN_SOLID);
-        LOG_INF("[MAIN] State: DS4_READY (native HID-only persona requested)\\n");
+        LOG_INF("[MAIN] State: DS4_READY (native HID-only persona requested)\n");
         break;
     }
 
