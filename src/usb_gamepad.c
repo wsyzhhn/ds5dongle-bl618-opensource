@@ -2,6 +2,9 @@
 #include "usb_persona.h"
 #include "compiler/compiler_ld.h"
 #include "ds5_usb_audio.h"
+#include "ds4_protocol.h"
+#include "ds4_hid_desc.h"
+#include "ds4_usb_descriptor.h"
 #include "usb_uac_dispatch.h"
 #include "audio.h"
 #include "bt_hid_host.h"
@@ -49,6 +52,7 @@
 #define KBD_REPORT_DESC_SIZE 138  /* Keyboard + Consumer + Mouse */
 
 static bool current_dse_mode = false;
+static bool current_ds4_mode = false;
 
 static volatile bool usb_config_save_pending = false;
 static volatile bool usb_reset_pending = false;
@@ -560,9 +564,9 @@ static const char *desc_string_cb(uint8_t speed, uint8_t index)
     switch (index) {
     case 0: return "\x09\x04";
     case 1: return "Sony Interactive Entertainment";
-    case 2: return current_dse_mode
-                 ? "DualSense Edge Wireless Controller"
-                 : "DualSense Wireless Controller";
+    case 2: return current_ds4_mode ? "Wireless Controller" :
+                 (current_dse_mode ? "DualSense Edge Wireless Controller"
+                                   : "DualSense Wireless Controller");
     case 3:
         if (!serial_init) {
             uint8_t chipid[8];
@@ -725,19 +729,23 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
             kbd_ep_busy_since_us = 0;
         }
         first_usb_send_logged = false;
-        usb_audio_stop();
-        usb_audio_mic_stop();
-        audio_set_mic_active(false);
-        audio_reset_encoder();
+        if (!current_ds4_mode) {
+            usb_audio_stop();
+            usb_audio_mic_stop();
+            audio_set_mic_active(false);
+            audio_reset_encoder();
+        }
         LOG_INF("[USB-EVT] RESET — host detected device, bus reset sent\n");
         break;
     case USBD_EVENT_SUSPEND:
         usb_configured = false;
         /* Suspend is not proof that an IN transfer was retired. Preserve
          * busy flags; teardown must fail closed if no completion arrives. */
-        usb_audio_stop();
-        usb_audio_mic_stop();
-        audio_set_mic_active(false);
+        if (!current_ds4_mode) {
+            usb_audio_stop();
+            usb_audio_mic_stop();
+            audio_set_mic_active(false);
+        }
         LOG_INF("[USB-EVT] SUSPEND\n");
         if (hook_suspend)
             hook_suspend();
@@ -773,6 +781,7 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
 
 void usb_gamepad_set_dse_mode(bool dse)
 {
+    current_ds4_mode = false;
     current_dse_mode = dse;
 
     uint16_t pid = dse ? DS5_EDGE_PID : DS5_PID;
@@ -857,9 +866,57 @@ void usb_gamepad_process_deferred(void)
     }
 }
 
+int usb_gamepad_register_ds4(usb_gamepad_output_cb_t output_cb)
+{
+    output_callback = output_cb;
+    current_ds4_mode = true;
+    current_dse_mode = false;
+    usb_quiescing = true;
+    usb_configured = false;
+    ep_in_busy = false;
+    kbd_ep_busy = false;
+    kbd_ep_busy_since_us = 0;
+    pending_active = false;
+    kbd_registered = false;
+    memset(usb_in_buf, 0, sizeof(usb_in_buf));
+    memset(kbd_buf, 0, sizeof(kbd_buf));
+
+    const size_t config_len =
+        ds4_usb_build_hid_only_config_descriptor(config_desc,
+                                                  sizeof(config_desc),
+                                                  USB_GAMEPAD_INTERVAL_MS);
+    if (config_len == 0)
+        return -1;
+    config_desc_ready = true;
+
+    /* Sony DS4 v2 wired identity: VID 054C, PID 09CC. */
+    device_desc[8] = (uint8_t)(USB_GAMEPAD_VID & 0xff);
+    device_desc[9] = (uint8_t)(USB_GAMEPAD_VID >> 8);
+    device_desc[DEVICE_DESC_PID_OFF] = 0xCC;
+    device_desc[DEVICE_DESC_PID_OFF + 1] = 0x09;
+
+    if (!set_report_queue)
+        set_report_queue = xQueueCreate(SET_REPORT_QUEUE_DEPTH,
+                                        sizeof(set_report_entry_t));
+
+    usbd_desc_register(0, &usb_desc);
+    usbd_add_interface(0, usbd_hid_init_intf(
+        0, &hid_intf, hid_report_desc_ds4, DS4_HID_REPORT_DESC_SIZE));
+
+    hid_ep_in.ep_addr = USB_GAMEPAD_EP_IN;
+    hid_ep_in.ep_cb = hid_ep_in_handler;
+    usbd_add_endpoint(0, &hid_ep_in);
+
+    LOG_INF("[USB-INIT] DS4 HID-only registered: cfg=%uB report=%uB ep=0x%02x\\n",
+            (unsigned)config_len, (unsigned)DS4_HID_REPORT_DESC_SIZE,
+            USB_GAMEPAD_EP_IN);
+    return 0;
+}
+
 int usb_gamepad_register(usb_gamepad_output_cb_t output_cb)
 {
 
+    current_ds4_mode = false;
     output_callback = output_cb;
     usb_quiescing = true;
     usb_configured = false;
