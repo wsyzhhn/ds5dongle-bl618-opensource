@@ -190,6 +190,12 @@ bool bt_hid_host_is_dse(void);
 bool bt_hid_host_get_cached_feature(uint8_t report_id,
                                     const uint8_t **data, uint16_t *len);
 
+/* Copy one cached Feature payload atomically; returned bytes exclude Report ID. */
+bool bt_hid_host_feature_snapshot(uint8_t report_id, uint8_t *dst,
+                                  uint16_t capacity, uint16_t *out_len);
+/* Read the local BR/EDR public address in stack byte order. */
+bool bt_hid_host_get_local_addr(uint8_t *addr);
+
 /**
  * Send a SET_REPORT (Feature) with BT CRC to the connected controller.
  * @param report_id  HID report ID
