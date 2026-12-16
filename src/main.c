@@ -523,7 +523,7 @@ static void on_hid_state(enum bt_hid_host_state state)
         }
         ever_connected = true;
         if (!conn_led_off)
-            led_status_set(LED_GREEN);
+            led_status_set(LED_GREEN_SOLID);
         LOG_INF("[MAIN] State: DS4_READY (native HID-only persona requested)\\n");
         break;
     }
