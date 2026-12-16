@@ -106,14 +106,14 @@ static void test_hid_only_configuration(void)
     assert(config[14] == 0x03);
 
     assert(config[18] == 9 && config[19] == 0x21);
-    assert(config[25] == 0x22);
-    assert((uint16_t)(config[26] | ((uint16_t)config[27] << 8)) ==
+    assert(config[24] == 0x22);
+    assert((uint16_t)(config[25] | ((uint16_t)config[26] << 8)) ==
            DS4_HID_REPORT_DESC_SIZE);
 
-    assert(config[28] == 7 && config[29] == 0x05);
-    assert(config[30] == 0x84 && config[31] == 0x03);
-    assert(config[32] == 64 && config[33] == 0);
-    assert(config[34 - 1] == 4);
+    assert(config[27] == 7 && config[28] == 0x05);
+    assert(config[29] == 0x84 && config[30] == 0x03);
+    assert(config[31] == 64 && config[32] == 0);
+    assert(config[33] == 4);
 
     /* Walk the entire descriptor chain: no UAC descriptors or hidden tails. */
     size_t off = 0;
