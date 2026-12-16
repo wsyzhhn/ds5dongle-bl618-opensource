@@ -23,6 +23,7 @@
 #include "task.h"
 #include "semphr.h"
 #include "bl616_glb.h"
+#include "bflb_irq.h"
 
 
 #define BT_INQUIRY_LEN         5
