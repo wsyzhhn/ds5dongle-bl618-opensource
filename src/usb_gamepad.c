@@ -1179,7 +1179,7 @@ void usb_gamepad_set_polling_rate(uint8_t mode)
 ATTR_TCM_SECTION
 int usb_gamepad_send_raw_input(const uint8_t *payload)
 {
-    if (payload == NULL)
+    if (current_ds4_mode || payload == NULL)
         return -1;
 
     uintptr_t key = bflb_irq_save();
@@ -1199,7 +1199,7 @@ int usb_gamepad_send_raw_input(const uint8_t *payload)
 ATTR_TCM_SECTION
 int usb_gamepad_send_ds4_input_report(const uint8_t *report)
 {
-    if (report == NULL || report[0] != 0x01)
+    if (!current_ds4_mode || report == NULL || report[0] != 0x01)
         return -1;
 
     uintptr_t key = bflb_irq_save();
