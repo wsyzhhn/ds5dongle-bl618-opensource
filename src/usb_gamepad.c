@@ -896,7 +896,7 @@ int usb_gamepad_register_ds4(usb_gamepad_output_cb_t output_cb)
     const size_t config_len =
         ds4_usb_build_hid_only_config_descriptor(config_desc,
                                                   sizeof(config_desc),
-                                                  4u); /* DS4 v2 default poll interval */
+                                                  5u); /* DS4 v2 stock interval (5 ms FS / 2 ms HS) */
     if (config_len == 0)
         return -1;
     config_desc_ready = true;
