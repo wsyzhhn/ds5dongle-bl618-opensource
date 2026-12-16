@@ -692,14 +692,13 @@ static void usb_persona_runtime_poll(void)
 
     case USB_PERSONA_STEP_REGISTER_DESCRIPTORS:
         if (usb_persona_mgr.target == USB_PERSONA_DS4) {
-            LOG_ERR("[USB-PERSONA] DS4 descriptor/audio backend is not registered yet\n");
-            ok = false;
+            ret = usb_gamepad_register_ds4(on_usb_output);
         } else {
             usb_gamepad_set_dse_mode(
                 usb_persona_mgr.target == USB_PERSONA_DS5_EDGE);
             ret = usb_gamepad_register(on_usb_output);
-            ok = (ret == 0);
         }
+        ok = (ret == 0);
         break;
 
     case USB_PERSONA_STEP_USBD_INIT:
