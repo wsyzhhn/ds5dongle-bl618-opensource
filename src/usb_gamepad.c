@@ -619,6 +619,18 @@ static const struct usb_descriptor usb_desc = {
 /* Gamepad interface / endpoints */
 static struct usbd_interface hid_intf;
 static struct usbd_endpoint  hid_ep_in;
+
+/* BL616 DCIA remaps its four hardware FIFOs on every EP open. EP4 (0x84)
+ * is the DS4 gamepad IN FIFO; opening this host-invisible EP3 reserves/maps
+ * FIFO F2 just as the standalone DS4 implementation does. */
+static const struct usb_endpoint_descriptor ds4_dummy_ep3 = {
+    .bLength = 7,
+    .bDescriptorType = 0x05,
+    .bEndpointAddress = 0x83,
+    .bmAttributes = 0x03,
+    .wMaxPacketSize = 8,
+    .bInterval = 10,
+};
 /* EP OUT removed: output reports arrive via EP0 SET_REPORT to avoid
  * FIFO F2 sharing conflict with keyboard EP3 IN. */
 
@@ -906,6 +918,9 @@ int usb_gamepad_register_ds4(usb_gamepad_output_cb_t output_cb)
     hid_ep_in.ep_addr = USB_GAMEPAD_EP_IN;
     hid_ep_in.ep_cb = hid_ep_in_handler;
     usbd_add_endpoint(0, &hid_ep_in);
+
+    /* Configure the hardware FIFO F2 even though EP3 is not host-visible. */
+    (void)usbd_ep_open(0, &ds4_dummy_ep3);
 
     LOG_INF("[USB-INIT] DS4 HID-only registered: cfg=%uB report=%uB ep=0x%02x\n",
             (unsigned)config_len, (unsigned)DS4_HID_REPORT_DESC_SIZE,
