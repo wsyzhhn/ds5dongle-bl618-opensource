@@ -29,6 +29,8 @@ int usb_gamepad_init(usb_gamepad_output_cb_t output_cb);
 /* Persona lifecycle: register descriptors/interfaces, start or deinitialize
  * CherryUSB, and reset state only after the old transfers are quiesced. */
 int usb_gamepad_register(usb_gamepad_output_cb_t output_cb);
+/* Register native DS4 v2 HID-only descriptors; no UAC interfaces. */
+int usb_gamepad_register_ds4(usb_gamepad_output_cb_t output_cb);
 int usb_gamepad_start(void);
 int usb_gamepad_deinit(void);
 void usb_gamepad_reset_persona_state(void);
