@@ -907,7 +907,7 @@ int usb_gamepad_register_ds4(usb_gamepad_output_cb_t output_cb)
     hid_ep_in.ep_cb = hid_ep_in_handler;
     usbd_add_endpoint(0, &hid_ep_in);
 
-    LOG_INF("[USB-INIT] DS4 HID-only registered: cfg=%uB report=%uB ep=0x%02x\\n",
+    LOG_INF("[USB-INIT] DS4 HID-only registered: cfg=%uB report=%uB ep=0x%02x\n",
             (unsigned)config_len, (unsigned)DS4_HID_REPORT_DESC_SIZE,
             USB_GAMEPAD_EP_IN);
     return 0;
