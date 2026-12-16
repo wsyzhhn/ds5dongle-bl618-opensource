@@ -42,7 +42,10 @@ static struct {
 
 static void feature_cache_clear(void)
 {
-    memset(feature_cache, 0, sizeof(feature_cache));
+    uintptr_t key = bflb_irq_save();
+    for (int i = 0; i < FEATURE_CACHE_SLOTS; i++)
+        feature_cache[i].len = 0;
+    bflb_irq_restore(key);
 }
 
 static void feature_cache_store(uint8_t report_id,
@@ -50,6 +53,8 @@ static void feature_cache_store(uint8_t report_id,
 {
     if (len > FEATURE_DATA_MAX)
         len = FEATURE_DATA_MAX;
+
+    uintptr_t key = bflb_irq_save();
 
     int slot = -1;
     for (int i = 0; i < FEATURE_CACHE_SLOTS; i++) {
@@ -72,6 +77,7 @@ static void feature_cache_store(uint8_t report_id,
     feature_cache[slot].report_id = report_id;
     memcpy(feature_cache[slot].data, data, len);
     feature_cache[slot].len = len;
+    bflb_irq_restore(key);
 }
 
 /* ---------- persistent blacklist ----------
@@ -3108,6 +3114,45 @@ void bt_hid_host_clear_bonds(void)
     dse_reset();
 
     set_state(BT_HID_STATE_IDLE);
+}
+
+bool bt_hid_host_feature_snapshot(uint8_t report_id, uint8_t *dst,
+                                  uint16_t capacity, uint16_t *out_len)
+{
+    if (out_len)
+        *out_len = 0;
+    if (!dst)
+        return false;
+
+    bool found = false;
+    uint16_t copied = 0;
+    uintptr_t key = bflb_irq_save();
+    for (int i = 0; i < FEATURE_CACHE_SLOTS; i++) {
+        if (feature_cache[i].report_id == report_id &&
+            feature_cache[i].len > 0) {
+            copied = feature_cache[i].len;
+            if (copied > capacity)
+                copied = capacity;
+            memcpy(dst, feature_cache[i].data, copied);
+            found = true;
+            break;
+        }
+    }
+    bflb_irq_restore(key);
+
+    if (found && out_len)
+        *out_len = copied;
+    return found;
+}
+
+bool bt_hid_host_get_local_addr(uint8_t *addr)
+{
+    if (!addr)
+        return false;
+    bt_addr_le_t local;
+    bt_get_local_public_address(&local);
+    memcpy(addr, local.a.val, 6);
+    return true;
 }
 
 bool bt_hid_host_get_cached_feature(uint8_t report_id,
