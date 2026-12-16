@@ -79,6 +79,66 @@ static void validate_descriptor_tree(const uint8_t *d, size_t len)
     assert(endpoints == 3);
 }
 
+static void test_hid_only_configuration(void)
+{
+    enum { HID_ONLY_SIZE = 9 + 9 + 9 + 7 };
+    uint8_t config[HID_ONLY_SIZE];
+
+    memset(config, 0xA5, sizeof(config));
+    assert(ds4_usb_build_hid_only_config_descriptor(NULL,
+                                                     sizeof(config), 1) == 0);
+    assert(ds4_usb_build_hid_only_config_descriptor(config,
+                                                     sizeof(config) - 1, 1) == 0);
+    assert(ds4_usb_build_hid_only_config_descriptor(config,
+                                                     sizeof(config), 0) == 0);
+
+    size_t len = ds4_usb_build_hid_only_config_descriptor(config,
+                                                           sizeof(config), 4);
+    assert(len == HID_ONLY_SIZE);
+    assert(config[0] == 9 && config[1] == 0x02);
+    assert((uint16_t)(config[2] | ((uint16_t)config[3] << 8)) == len);
+    assert(config[4] == 1); /* exactly one HID interface */
+    assert(config[7] == 0xE0 && config[8] == 250);
+
+    assert(config[9] == 9 && config[10] == 0x04);
+    assert(config[11] == 0); /* DS4 HID is interface 0 in this persona */
+    assert(config[13] == 1);
+    assert(config[14] == 0x03);
+
+    assert(config[18] == 9 && config[19] == 0x21);
+    assert(config[25] == 0x22);
+    assert((uint16_t)(config[26] | ((uint16_t)config[27] << 8)) ==
+           DS4_HID_REPORT_DESC_SIZE);
+
+    assert(config[28] == 7 && config[29] == 0x05);
+    assert(config[30] == 0x84 && config[31] == 0x03);
+    assert(config[32] == 64 && config[33] == 0);
+    assert(config[34 - 1] == 4);
+
+    /* Walk the entire descriptor chain: no UAC descriptors or hidden tails. */
+    size_t off = 0;
+    unsigned interfaces = 0, endpoints = 0, hid = 0;
+    while (off < len) {
+        assert(len - off >= 2);
+        uint8_t n = config[off];
+        assert(n >= 2 && n <= len - off);
+        if (config[off + 1] == 0x04) {
+            interfaces++;
+            assert(n == 9 && config[off + 2] == 0);
+        } else if (config[off + 1] == 0x21) {
+            hid++;
+            assert(n == 9);
+        } else if (config[off + 1] == 0x05) {
+            endpoints++;
+            assert(n == 7 && config[off + 2] == 0x84);
+        } else {
+            assert(config[off + 1] == 0x02);
+        }
+        off += n;
+    }
+    assert(off == len && interfaces == 1 && hid == 1 && endpoints == 1);
+}
+
 int main(void)
 {
     uint8_t config[CONFIG_SIZE];
@@ -111,6 +171,7 @@ int main(void)
 
     validate_descriptor_tree(config, len);
 
+    test_hid_only_configuration();
     puts("DS4 USB configuration builder tests: OK");
     return 0;
 }
