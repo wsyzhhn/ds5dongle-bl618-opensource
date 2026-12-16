@@ -60,6 +60,7 @@ static QueueHandle_t input_queue;
 static QueueHandle_t ds4_input_queue;
 static QueueHandle_t output_queue;
 static volatile bool ds5_connected = false;
+static volatile bool ds4_connected = false;
 static volatile bool ds4_primer_pending = false;
 static volatile uint32_t ds4_primer_retry_ms = 0;
 static uint8_t ds4_out_hdr2 = DS4_OUT_HDR2_DEFAULT;
@@ -419,7 +420,7 @@ static void on_hid_state(enum bt_hid_host_state state)
         connecting_start_tick = 0;
         stealth_primer_countdown = 0;
         primer_resend_us = 0;
-        bool was_connected = ds5_connected;
+        bool was_connected = ds5_connected || ds4_connected;
         if (was_connected) {
             uint64_t since_out = bflb_mtimer_get_time_us() - out_isr_ts_us;
             game_was_active_at_disconnect = (out_isr_ts_us != 0) &&
@@ -440,6 +441,7 @@ static void on_hid_state(enum bt_hid_host_state state)
             usb_gamepad_send_raw_input(neutral);
         }
         ds5_connected = false;
+        ds4_connected = false;
         usb_fwd_count = 0;
         first_input_logged = false;
         usb_wake_on_bt_disconnect();
@@ -500,20 +502,31 @@ static void on_hid_state(enum bt_hid_host_state state)
         break;
     }
 
-    case BT_HID_STATE_DS4_READY:
-        /*
-         * DS4 bootstrap is now validated, but the DS4 USB/audio persona has
-         * not yet been integrated. Keep all DS5 forwarding and audio paths
-         * disabled rather than interpreting DS4 reports as DualSense data.
-         */
+    case BT_HID_STATE_DS4_READY: {
         connecting_start_tick = 0;
         handshake_start_us = 0;
         ds5_connected = false;
+        ds4_connected = true;
         usb_fwd_count = 0;
         ds4_primer_pending = true;
         ds4_primer_retry_ms = 0;
-        LOG_INF("[MAIN] State: DS4_READY (identified; DS4 USB persona pending)\\n");
+        request_usb_persona_async(USB_PERSONA_DS4);
+
+        if (ever_connected) {
+            if (usb_deferred_disc_us) {
+                usb_deferred_disc_us = 0;
+                LOG_INF("[MAIN] Deferred USB disconnect cancelled; DS4 reconnected\\n");
+            } else {
+                usb_replug_pending = true;
+                LOG_INF("[MAIN] USB replug queued for DS4 persona\\n");
+            }
+        }
+        ever_connected = true;
+        if (!conn_led_off)
+            led_status_set(LED_GREEN);
+        LOG_INF("[MAIN] State: DS4_READY (native HID-only persona requested)\\n");
         break;
+    }
 
     case BT_HID_STATE_CONNECTED: {
         connecting_start_tick = 0;
