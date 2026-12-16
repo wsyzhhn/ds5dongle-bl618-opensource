@@ -1396,14 +1396,18 @@ static bool ds4_hid_get_feature(uint8_t report_id,
 
         memset(feature_resp_buf, 0, 37);
         feature_resp_buf[0] = report_id;
-        int16_t *cal = (int16_t *)(feature_resp_buf + 1);
-        cal[3] = 8192;  cal[4] = -8192;
-        cal[5] = 8192;  cal[6] = -8192;
-        cal[7] = 8192;  cal[8] = -8192;
-        cal[9] = 1024;  cal[10] = -1024;
-        cal[11] = 8192; cal[12] = -8192;
-        cal[13] = 8192; cal[14] = -8192;
-        cal[15] = 8192; cal[16] = -8192;
+        static const int16_t fallback_cal[18] = {
+            0, 0, 0,
+            8192, -8192, 8192, -8192, 8192, -8192,
+            1024, -1024,
+            8192, -8192, 8192, -8192, 8192, -8192,
+            0
+        };
+        for (unsigned i = 0; i < 18; i++) {
+            uint16_t value = (uint16_t)fallback_cal[i];
+            feature_resp_buf[1 + i * 2] = (uint8_t)value;
+            feature_resp_buf[2 + i * 2] = (uint8_t)(value >> 8);
+        }
         *data = feature_resp_buf;
         *len = 37;
         return true;
