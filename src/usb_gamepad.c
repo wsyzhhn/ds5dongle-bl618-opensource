@@ -1331,6 +1331,116 @@ bool usb_gamepad_kbd_ready(void)
 static uint8_t feature_resp_buf[FEATURE_DATA_MAX + 1];
 static uint8_t kbd_idle_report[USB_KBD_EP_MPS];
 
+static uint8_t ds4_calibration_snapshot[36];
+
+static uint16_t ds4_build_pairing_info(uint8_t *buf)
+{
+    uint8_t controller[6] = {0};
+    uint8_t host[6] = {0};
+    memset(buf, 0, DS4_PAIRING_INFO_SIZE);
+    (void)bt_hid_host_get_connected_addr(controller);
+    (void)bt_hid_host_get_local_addr(host);
+    for (unsigned i = 0; i < 6; i++) {
+        buf[i] = controller[5 - i];
+        buf[9 + i] = host[5 - i];
+    }
+    buf[6] = 0x08;
+    buf[7] = 0x25;
+    buf[8] = 0x00;
+    return DS4_PAIRING_INFO_SIZE;
+}
+
+static bool ds4_hid_get_feature(uint8_t report_id,
+                                uint8_t **data, uint32_t *len)
+{
+    uint16_t cached_len = 0;
+
+    if (report_id >= DS4_USB_AUTH_REPORT_MIN &&
+        report_id <= DS4_USB_AUTH_REPORT_MAX) {
+        *len = 0;
+        return true;
+    }
+
+    if (report_id == DS4_USB_REPORT_PAIRING_INFO) {
+        feature_resp_buf[0] = report_id;
+        ds4_build_pairing_info(feature_resp_buf + 1);
+        *data = feature_resp_buf;
+        *len = 1 + DS4_PAIRING_INFO_SIZE;
+        return true;
+    }
+
+    if (report_id == DS4_USB_REPORT_CTRL_MAC) {
+        uint8_t mac[6] = {0};
+        (void)bt_hid_host_get_connected_addr(mac);
+        feature_resp_buf[0] = report_id;
+        for (unsigned i = 0; i < 6; i++)
+            feature_resp_buf[1 + i] = mac[5 - i];
+        *data = feature_resp_buf;
+        *len = 7;
+        return true;
+    }
+
+    if (report_id == DS4_USB_REPORT_CALIBRATION) {
+        if (bt_hid_host_feature_snapshot(
+                DS4_FEATURE_REPORT_CALIBRATION_BT,
+                ds4_calibration_snapshot,
+                sizeof(ds4_calibration_snapshot) + 4,
+                &cached_len) && cached_len >= sizeof(ds4_calibration_snapshot)) {
+            feature_resp_buf[0] = report_id;
+            ds4_calib_bt_to_usb(ds4_calibration_snapshot,
+                                feature_resp_buf + 1);
+            *data = feature_resp_buf;
+            *len = 37;
+            return true;
+        }
+
+        memset(feature_resp_buf, 0, 37);
+        feature_resp_buf[0] = report_id;
+        int16_t *cal = (int16_t *)(feature_resp_buf + 1);
+        cal[3] = 8192;  cal[4] = -8192;
+        cal[5] = 8192;  cal[6] = -8192;
+        cal[7] = 8192;  cal[8] = -8192;
+        cal[9] = 1024;  cal[10] = -1024;
+        cal[11] = 8192; cal[12] = -8192;
+        cal[13] = 8192; cal[14] = -8192;
+        cal[15] = 8192; cal[16] = -8192;
+        *data = feature_resp_buf;
+        *len = 37;
+        return true;
+    }
+
+    if (report_id == DS4_FEATURE_REPORT_FIRMWARE) {
+        if (bt_hid_host_feature_snapshot(report_id, feature_resp_buf + 1,
+                                         48, &cached_len)) {
+            feature_resp_buf[0] = report_id;
+            if (cached_len < 48)
+                memset(feature_resp_buf + 1 + cached_len, 0, 48 - cached_len);
+            *data = feature_resp_buf;
+            *len = 49;
+        } else {
+            pending_feature_rid = report_id;
+            *len = 0;
+        }
+        return true;
+    }
+
+    if (bt_hid_host_feature_snapshot(report_id, feature_resp_buf + 1,
+                                     FEATURE_DATA_MAX, &cached_len)) {
+        if (cached_len < 4) {
+            *len = 0;
+            return true;
+        }
+        feature_resp_buf[0] = report_id;
+        *data = feature_resp_buf;
+        *len = 1 + cached_len - 4;
+        return true;
+    }
+
+    pending_feature_rid = report_id;
+    *len = 0;
+    return true;
+}
+
 static bool is_dongle_cmd(uint8_t report_id)
 {
     return (report_id >= 0xF6 && report_id <= 0xF9) || report_id == 0xFB;
@@ -1500,6 +1610,11 @@ void usbd_hid_get_report(uint8_t busid, uint8_t intf, uint8_t report_id,
         } else {
             *len = 0;
         }
+        return;
+    }
+
+    if (current_ds4_mode) {
+        (void)ds4_hid_get_feature(report_id, data, len);
         return;
     }
 
