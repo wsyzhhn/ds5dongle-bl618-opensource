@@ -1384,7 +1384,7 @@ static bool ds4_hid_get_feature(uint8_t report_id,
         if (bt_hid_host_feature_snapshot(
                 DS4_FEATURE_REPORT_CALIBRATION_BT,
                 ds4_calibration_snapshot,
-                sizeof(ds4_calibration_snapshot) + 4,
+                sizeof(ds4_calibration_snapshot),
                 &cached_len) && cached_len >= sizeof(ds4_calibration_snapshot)) {
             feature_resp_buf[0] = report_id;
             ds4_calib_bt_to_usb(ds4_calibration_snapshot,
