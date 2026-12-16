@@ -659,6 +659,14 @@ static void usb_persona_runtime_poll(void)
         usb_gamepad_is_configured())
         (void)usb_persona_notify_configured(&usb_persona_mgr);
 
+    /* A same-persona reconnect does not run the detach/register state
+     * machine; restore the PHY link once the active persona is ready. */
+    if (usb_replug_pending &&
+        usb_persona_mgr.phase == USB_PERSONA_PHASE_ACTIVE) {
+        usb_soft_connect();
+        usb_replug_pending = false;
+    }
+
     if (usb_persona_active_step == USB_PERSONA_STEP_STOP_SUBMISSIONS) {
         if (usb_gamepad_is_quiesced()) {
             (void)usb_persona_notify_quiesced(&usb_persona_mgr);
