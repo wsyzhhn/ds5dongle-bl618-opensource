@@ -442,6 +442,8 @@ static void on_hid_state(enum bt_hid_host_state state)
         }
         ds5_connected = false;
         ds4_connected = false;
+        if (ds4_input_queue)
+            xQueueReset(ds4_input_queue);
         usb_fwd_count = 0;
         first_input_logged = false;
         usb_wake_on_bt_disconnect();
@@ -507,6 +509,8 @@ static void on_hid_state(enum bt_hid_host_state state)
         handshake_start_us = 0;
         ds5_connected = false;
         ds4_connected = true;
+        if (ds4_input_queue)
+            xQueueReset(ds4_input_queue);
         usb_fwd_count = 0;
         ds4_primer_pending = true;
         ds4_primer_retry_ms = 0;
