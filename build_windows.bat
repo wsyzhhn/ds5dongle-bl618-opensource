@@ -14,13 +14,13 @@ rem    flash   - flash via serial, e.g. build_windows.bat flash COM5
 rem
 rem  Environment overrides:
 rem    BL_SDK_BASE     path to the DS5Dongle BL618 SDK fork
-rem    TOOLCHAIN_PATH  path to the T-Head Windows toolchain
+rem    TOOLCHAIN_PATH  path to the Bouffalo GCC 14.3 Windows toolchain root (contains bin\)
 rem    BOARD_TYPE      lctech616 (default) | aim61 | m0sdock
 rem    USB_SPEED       fs (default) | hs
 rem ============================================================
 
 if "%BL_SDK_BASE%"=="" set "BL_SDK_BASE=%~dp0..\bouffalo_sdk"
-if "%TOOLCHAIN_PATH%"=="" set "TOOLCHAIN_PATH=%USERPROFILE%\Desktop\toolchain_gcc_t-head_windows"
+if "%TOOLCHAIN_PATH%"=="" set "TOOLCHAIN_PATH=%USERPROFILE%\Desktop\gcc-riscv-14.3.0-windows-x86_64"
 if "%BOARD_TYPE%"=="" set "BOARD_TYPE=lctech616"
 if "%USB_SPEED%"=="" set "USB_SPEED=fs"
 if "%NUMBER_OF_PROCESSORS%"=="" set "NUMBER_OF_PROCESSORS=8"
@@ -33,8 +33,13 @@ if not exist "%BL_SDK_BASE%\project.build" (
 )
 if not exist "%TOOLCHAIN_PATH%\bin\riscv64-unknown-elf-gcc.exe" (
     echo [ERROR] RISC-V toolchain not found at "%TOOLCHAIN_PATH%"
-    echo         git clone https://gitee.com/bouffalolab/toolchain_gcc_t-head_windows.git
-    echo         or set TOOLCHAIN_PATH to override.
+    echo         Download GCC 14.3 from https://github.com/bouffalolab/toolchain/releases/tag/default
+    echo         Extract it and set TOOLCHAIN_PATH to the directory containing bin\
+    exit /b 1
+)
+for /f "tokens=*" %%V in ('"%TOOLCHAIN_PATH%\bin\riscv64-unknown-elf-gcc.exe" -dumpfullversion -dumpversion') do set "GCC_VERSION=%%V"
+if not "!GCC_VERSION:~0,4!"=="14.3" (
+    echo [ERROR] SDK v2.3.38 requires Bouffalo GCC 14.3 + Picolibc; found !GCC_VERSION!.
     exit /b 1
 )
 
