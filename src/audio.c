@@ -57,6 +57,24 @@ static volatile bool mic_enabled;   /* host opened mic interface AND config allo
 static volatile bool mic_status_pending;  /* deferred: send 0x32 to controller */
 static int encoder_force_channels;
 
+/* Speaker-only first-order low-pass. Headset audio and HD haptics bypass it. */
+#define SPEAKER_LP_ALPHA_Q15 19661 /* 0.60 */
+static int32_t speaker_lp_state[2];
+
+static void speaker_lowpass(int16_t *pcm, uint32_t samples)
+{
+    for (uint32_t i = 0; i < samples; i++) {
+        uint32_t ch = i & 1U;
+        int32_t x = pcm[i];
+        int32_t y = speaker_lp_state[ch];
+        y += ((x - y) * SPEAKER_LP_ALPHA_Q15) >> 15;
+        if (y > 32767) y = 32767;
+        if (y < -32768) y = -32768;
+        speaker_lp_state[ch] = y;
+        pcm[i] = (int16_t)y;
+    }
+}
+
 static QueueHandle_t mic_queue;
 
 static int16_t  pcm_block[ACCUM_SAMPLES * USB_AUDIO_CHANNELS];
@@ -271,7 +289,7 @@ static bool haptic_channel_silent(const int16_t *in, uint32_t in_samples)
 }
 
 /* ---- Build and send BT report 0x39 (547 bytes, double-frame) ---- */
-#define AUDIO_SEND_FAIL_MAX  50   /* ~1s @ 21ms/frame → force disconnect */
+/* Audio send errors are retried on subsequent frames; never force ACL teardown here. */
 
 static int send_audio_report(void)
 {
@@ -526,6 +544,8 @@ void audio_task(void *arg)
 
                     if (speaker_on) {
                         resample_512_480(slot_pcm, spk_resamp);
+                        if (!plug_headset)
+                            speaker_lowpass(spk_resamp, OPUS_FRAME_SAMPLES * 2);
                         encode_start_us = bflb_mtimer_get_time_us();
                         encoding_in_progress = true;
                         int encoded = opus_encode(encoder, spk_resamp, OPUS_FRAME_SAMPLES,
@@ -550,17 +570,13 @@ void audio_task(void *arg)
 
                 if (send_audio_report() != 0) {
                     send_fail_streak++;
-                    if (send_fail_streak >= AUDIO_SEND_FAIL_MAX) {
-                        LOG_ERR("[AUDIO] %u consecutive send failures, "
-                                "forcing disconnect\n",
-                                (unsigned)send_fail_streak);
-                        send_fail_streak = 0;
-                        bt_hid_host_disconnect();
-                    } else if (send_fail_streak > 3) {
-                        vTaskDelay(pdMS_TO_TICKS(20));
-                    } else {
-                        vTaskDelay(1);
+                    if (send_fail_streak <= 3 || (send_fail_streak % 50) == 0) {
+                        LOG_WRN("[AUDIO] send failure streak=%lu; keep BT link and retry next frame\n",
+                                (unsigned long)send_fail_streak);
                     }
+                    /* Do not tear down a healthy HID/ACL link because one audio
+                     * packet failed. The next frame is a fresh transport attempt. */
+                    vTaskDelay(pdMS_TO_TICKS(5));
                 } else {
                     send_fail_streak = 0;
                 }
