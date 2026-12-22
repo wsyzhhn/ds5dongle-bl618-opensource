@@ -1056,9 +1056,11 @@ static void usb_task(void *arg)
     uint64_t last_activity_us = bflb_mtimer_get_time_us();
     uint64_t last_input_us    = bflb_mtimer_get_time_us();
     bool inactive_disconnected = false;
+    bool input_stale_released = false;
     uint32_t usb_check_cnt = 0;
 
-#define CONN_WATCHDOG_US (3ULL * 1000000ULL)  /* 3 seconds without input → force disconnect */
+#define INPUT_STALE_RELEASE_US (250ULL * 1000ULL) /* release controls, keep ACL */
+#define CONN_WATCHDOG_US (10ULL * 1000000ULL) /* tolerate brief RF fades */
 
     /* PS shortcut state (short press → Win+G, with debounce) */
     bool     ps_debounced    = false;
@@ -1105,8 +1107,24 @@ static void usb_task(void *arg)
             send_led_primer();
         }
 
-        /* A brief RF fade can pause HID input without killing the ACL. Give the
-         * controller 10s to resume reports before treating it as unresponsive. */
+        /* Brief HID input gaps release host-side controls once, without
+         * tearing down the ACL; resumed reports restore normal input. */
+        if (ds5_connected && usb_fwd_count > 0 && !input_stale_released &&
+            (bflb_mtimer_get_time_us() - last_input_us) > INPUT_STALE_RELEASE_US) {
+            uint8_t neutral[DS5_USB_INPUT_PAYLOAD_LEN] = {0};
+            neutral[0] = 0x7F; neutral[1] = 0x7F;
+            neutral[2] = 0x7F; neutral[3] = 0x7F;
+            neutral[7] = DS5_DPAD_NONE;
+            usb_gamepad_send_raw_input(neutral);
+            if (vol_key_active) {
+                usb_gamepad_send_consumer_report(0);
+                vol_key_active = false;
+            }
+            input_stale_released = true;
+            LOG_WRN("[MAIN] HID input stalled; released host controls, keeping BT link\n");
+        }
+
+        /* Give the controller 10s to resume reports before treating it as unresponsive. */
         if (ds5_connected && usb_fwd_count > 0 &&
             (bflb_mtimer_get_time_us() - last_input_us) > CONN_WATCHDOG_US) {
             LOG_WRN("[MAIN] Watchdog: no input for 10s, force disconnect\n");
@@ -1118,6 +1136,7 @@ static void usb_task(void *arg)
         TickType_t wait = pdMS_TO_TICKS(10);
         if (xQueueReceive(input_queue, raw_report, wait) == pdTRUE) {
             last_input_us = bflb_mtimer_get_time_us();
+            input_stale_released = false;
             usb_fwd_count++;
             if (usb_fwd_count == 1)
                 LOG_DBG("[USB-FWD] First BT→USB input forwarded\n");
