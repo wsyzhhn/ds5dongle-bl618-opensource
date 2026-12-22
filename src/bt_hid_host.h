@@ -97,6 +97,9 @@ void bt_hid_host_disconnect(void);
  */
 void bt_hid_host_force_disconnect(void);
 
+/* Run deferred L2CAP Interrupt-channel recovery from the BT task context. */
+bool bt_hid_host_poll_intr_recovery(void);
+
 /**
  * Send an output report (e.g. LED, rumble) to the connected device.
  * Sent via HID Interrupt channel as DATA|OUTPUT.
