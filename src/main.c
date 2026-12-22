@@ -312,9 +312,28 @@ static void on_hid_primer(void)
 
 static void on_hid_input(const uint8_t *data, uint16_t len)
 {
-    if (len < 3) return;
+    /* Full Bluetooth input report 0x31 is exactly 78 bytes and ends with
+     * CRC32. Reject malformed or corrupted frames before interpreting button
+     * bits; otherwise a damaged bit can appear as a phantom button press. */
+    if (!data || len != DS5_BT_INPUT_REPORT_SIZE ||
+        data[0] != DS5_BT_INPUT_REPORT_ID)
+        return;
 
-    /* data[0] = report ID (0x31), data[1] = flags */
+    uint32_t received_crc = (uint32_t)data[len - 4] |
+                            ((uint32_t)data[len - 3] << 8) |
+                            ((uint32_t)data[len - 2] << 16) |
+                            ((uint32_t)data[len - 1] << 24);
+    uint32_t calculated_crc = ds5_crc32(0xA1, data, len - 4);
+    if (calculated_crc != received_crc) {
+        static uint32_t bad_crc_count;
+        bad_crc_count++;
+        if (bad_crc_count == 1 || (bad_crc_count % 100) == 0)
+            LOG_WRN("[HID] Dropped input report: CRC mismatch (count=%lu)\\n",
+                    (unsigned long)bad_crc_count);
+        return;
+    }
+
+    /* data[0] = report ID (0x31), data[1] = sequence/flags */
     if ((data[1] >> 1) & 1) {
         /* Bit1 set: mic Opus frame at data[3], length = len - 3 */
         if (len > 3)
