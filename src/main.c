@@ -789,6 +789,11 @@ static void bt_task(void *arg)
             continue;
         }
 
+        if (bt_hid_host_poll_intr_recovery()) {
+            idle_ticks = 0;
+            continue;
+        }
+
         if (bt_hid_host_poll_sdp()) {
             idle_ticks = 0;
             continue;
