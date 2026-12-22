@@ -129,7 +129,7 @@ build_windows.bat flash COM5   rem 串口烧录
 
 `build_windows.bat both` 会同时产出 `ds5dongle-lctech616.bin`（Full-Speed）和 `ds5dongle-lctech616-hs.bin`（High-Speed）；只构建 High-Speed 单版本也可用 `USB_SPEED=hs build_windows.bat rebuild`。
 
-脚本默认要求 DS5Dongle BL618 SDK 分支位于 `..\bouffalo_sdk`（见步骤 1），工具链位于 `%USERPROFILE%\Desktop\toolchain_gcc_t-head_windows`。可通过环境变量 `BL_SDK_BASE` / `TOOLCHAIN_PATH` 覆盖；其他开发板用 `BOARD_TYPE=aim61` / `BOARD_TYPE=m0sdock`。
+脚本默认要求 SDK 位于 `..\bouffalo_sdk`，工具链默认查找 `%USERPROFILE%\Desktop\gcc-riscv-14.3.0-windows-x86_64`。可通过环境变量 `BL_SDK_BASE` / `TOOLCHAIN_PATH` 覆盖；脚本会拒绝非 GCC 14.3 工具链。其他开发板用 `BOARD_TYPE=aim61` / `BOARD_TYPE=m0sdock`。
 
 ### 5. 烧录
 
