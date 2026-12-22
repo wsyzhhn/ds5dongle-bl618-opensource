@@ -221,6 +221,9 @@ static struct {
     volatile bool intr_connected;
     volatile bool ctrl_accepting;
     volatile bool intr_accepting;
+    volatile bool intr_recovery_pending;
+    volatile TickType_t intr_recovery_tick;
+    volatile uint8_t intr_recovery_attempts;
     bool hid_service_found;
 
     volatile bool outgoing;
@@ -575,7 +578,7 @@ static void l2cap_intr_connected(struct bt_l2cap_chan *chan)
             int err = bt_hci_cmd_send_sync(
                 BT_OP(BT_OGF_BASEBAND, 0x0037), buf, NULL);
             LOG_INF("[BT] Write Link Supervision Timeout: handle=0x%04x "
-                   "timeout=5s err=%d\n", handle, err);
+                   "timeout=10s err=%d\n", handle, err);
         }
     }
 
@@ -612,10 +615,19 @@ static void l2cap_ctrl_disconnected(struct bt_l2cap_chan *chan)
 
 static void l2cap_intr_disconnected(struct bt_l2cap_chan *chan)
 {
-    LOG_INF("[HID] Interrupt channel disconnected\n");
+    LOG_WRN("[HID] Interrupt channel disconnected; scheduling recovery\n");
     hid_ctx.intr_accepting = false;
     hid_ctx.intr_connected = false;
-    if (!hid_ctx.ctrl_connected && hid_ctx.conn) {
+    app_tx_fifo_reset();
+
+    /* Never reconnect from inside the L2CAP callback. The BT task owns
+     * channel reinitialization and serializes it with other BT operations. */
+    if (hid_ctx.ctrl_connected && hid_ctx.conn &&
+        hid_ctx.state != BT_HID_STATE_DISCONNECTING) {
+        hid_ctx.intr_recovery_pending = true;
+        hid_ctx.intr_recovery_tick = xTaskGetTickCount() + pdMS_TO_TICKS(300);
+        hid_ctx.intr_recovery_attempts = 0;
+    } else if (hid_ctx.conn) {
         set_state(BT_HID_STATE_DISCONNECTING);
         bt_conn_disconnect(hid_ctx.conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
     }
@@ -920,6 +932,8 @@ static void conn_disconnected(struct bt_conn *conn, uint8_t reason)
 
     hid_ctx.ctrl_connected = false;
     hid_ctx.intr_connected = false;
+    hid_ctx.intr_recovery_pending = false;
+    hid_ctx.intr_recovery_attempts = 0;
     hid_ctx.ctrl_accepting = false;
     hid_ctx.intr_accepting = false;
     hid_ctx.outgoing = false;
@@ -1486,6 +1500,52 @@ bool bt_hid_host_poll_connect(void)
     } else {
         hid_ctx.connect_pending = false;
         hid_ctx.connect_pending_tick = 0;
+    }
+    return true;
+}
+
+bool bt_hid_host_poll_intr_recovery(void)
+{
+    if (!hid_ctx.intr_recovery_pending ||
+        (int32_t)(xTaskGetTickCount() - hid_ctx.intr_recovery_tick) < 0)
+        return false;
+
+    hid_ctx.intr_recovery_pending = false;
+
+    if (!hid_ctx.conn || !hid_ctx.ctrl_connected ||
+        hid_ctx.state == BT_HID_STATE_DISCONNECTING) {
+        LOG_WRN("[HID] Interrupt recovery aborted: ACL/Control unavailable\n");
+        if (hid_ctx.conn && !hid_ctx.ctrl_connected) {
+            set_state(BT_HID_STATE_DISCONNECTING);
+            bt_conn_disconnect(hid_ctx.conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+        }
+        return true;
+    }
+
+    if (hid_ctx.intr_connected)
+        return true;
+
+    LOG_WRN("[HID] Reopening Interrupt PSM on existing ACL (attempt %u)\n",
+            (unsigned)(hid_ctx.intr_recovery_attempts + 1));
+    memset(&hid_ctx.intr_chan, 0, sizeof(hid_ctx.intr_chan));
+    hid_ctx.intr_chan.chan.ops = &intr_ops;
+    hid_ctx.intr_chan.rx.mtu = L2CAP_BR_MTU;
+
+    int err = bt_l2cap_chan_connect(hid_ctx.conn,
+                                    &hid_ctx.intr_chan.chan,
+                                    HID_PSM_INTERRUPT);
+    if (err) {
+        hid_ctx.intr_recovery_attempts++;
+        LOG_ERR("[HID] Interrupt recovery connect failed: %d (%u/3)\n",
+                err, (unsigned)hid_ctx.intr_recovery_attempts);
+        if (hid_ctx.intr_recovery_attempts < 3) {
+            hid_ctx.intr_recovery_pending = true;
+            hid_ctx.intr_recovery_tick = xTaskGetTickCount() + pdMS_TO_TICKS(500);
+        } else {
+            LOG_ERR("[HID] Interrupt recovery exhausted; restarting ACL\n");
+            set_state(BT_HID_STATE_DISCONNECTING);
+            bt_conn_disconnect(hid_ctx.conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+        }
     }
     return true;
 }
