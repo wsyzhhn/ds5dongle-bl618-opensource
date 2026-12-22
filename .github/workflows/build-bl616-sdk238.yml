@@ -20,6 +20,13 @@ jobs:
           ref: upgrade/v2.3.38-ds5dongle
           path: bouffalo_sdk
 
+      - name: Verify patched SDK revision
+        shell: bash
+        run: |
+          git -C bouffalo_sdk log -1 --oneline
+          grep -q 'osource "\$BL_SDK_BASE/components/bflb_gmf/Kconfig"' bouffalo_sdk/components/Kconfig
+          grep -q 'osource "\$BL_SDK_BASE/components/av_render/Kconfig"' bouffalo_sdk/components/Kconfig
+
       - name: Install GCC 14.3 + Picolibc toolchain
         shell: bash
         run: |
