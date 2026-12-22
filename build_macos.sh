@@ -54,8 +54,6 @@ find_toolchain() {
         "$HOME/riscv-toolchain/toolchain/bin"
         "/opt/riscv-toolchain/bin"
         "/opt/riscv-toolchain/xuantie/bin"
-        "${BL_SDK_BASE}/tools/toolchain_gcc_t-head_linux/bin"
-        "${BL_SDK_BASE}/tools/toolchain/bin"
     )
     local prefixes=("riscv64-unknown-elf-")
 
