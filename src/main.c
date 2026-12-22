@@ -327,7 +327,7 @@ static void on_hid_input(const uint8_t *data, uint16_t len)
             static uint32_t invalid_input_reports = 0;
             invalid_input_reports++;
             if (invalid_input_reports <= 3 || (invalid_input_reports % 256) == 0) {
-                LOG_WRN("[MAIN] Dropped invalid BT input report (len=%u, count=%lu)\\n",
+                LOG_WRN("[MAIN] Dropped invalid BT input report (len=%u, count=%lu)\n",
                         len, (unsigned long)invalid_input_reports);
             }
             return;
