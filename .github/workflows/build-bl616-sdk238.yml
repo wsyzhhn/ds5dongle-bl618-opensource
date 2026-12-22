@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/input-report-integrity-sdk238-review
+      - feature/link-recovery-speaker-filter
   workflow_dispatch:
 
 jobs:
