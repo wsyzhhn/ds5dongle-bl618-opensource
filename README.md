@@ -127,7 +127,7 @@ build_windows.bat flash COM5   rem flash via serial
 
 `build_windows.bat both` produces both `ds5dongle-lctech616.bin` (Full-Speed) and `ds5dongle-lctech616-hs.bin` (High-Speed); a single High-Speed build is also possible via `USB_SPEED=hs build_windows.bat rebuild`.
 
-The script expects the DS5Dongle BL618 SDK fork at `..\bouffalo_sdk` (step 1) and the toolchain at `%USERPROFILE%\Desktop\toolchain_gcc_t-head_windows` by default. Override with the `BL_SDK_BASE` / `TOOLCHAIN_PATH` environment variables; other boards via `BOARD_TYPE=aim61` / `BOARD_TYPE=m0sdock`.
+The script expects the SDK at `..\bouffalo_sdk` and the toolchain at `%USERPROFILE%\Desktop\gcc-riscv-14.3.0-windows-x86_64` by default. Override with `BL_SDK_BASE` / `TOOLCHAIN_PATH`; the script rejects non-14.3 compilers. Select other boards with `BOARD_TYPE=aim61` / `BOARD_TYPE=m0sdock`.
 
 ### 5. Flash
 
