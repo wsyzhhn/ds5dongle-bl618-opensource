@@ -47,10 +47,10 @@ GND              → USB GND（黑色）
 > 官方 Bouffalo SDK **无法**用于本项目——缺少固件所需的 BT HID net_buf 池和 USB Audio 请求处理。必须使用本项目维护的 SDK 分支：
 
 ```bash
-git clone https://github.com/sqlCRT/bouffalo_sdk.git bouffalo_sdk
+git clone -b upgrade/v2.3.38-ds5dongle https://github.com/wsyzhhn/bouffalo_sdk.git ../bouffalo_sdk
 ```
 
-构建脚本要求 SDK 位于 `../bouffalo_sdk`（与本仓库同级目录），直接使用该分支的 `master` 即可。该分支基于上游 v2.3.28，并针对 DS5Dongle BL618 做了针对性修改，详见其 README。
+构建脚本默认从 `../bouffalo_sdk` 读取 SDK。请使用上面指定的 `upgrade/v2.3.38-ds5dongle` 分支；该分支基于官方 v2.3.38，并重新移植了 DS5Dongle 所需的蓝牙 HID 缓冲池、BR/EDR L2CAP 流控、USB Audio 和 BL616 Flash 补丁。
 
 ### 2. 安装依赖
 
@@ -65,17 +65,20 @@ sudo apt install cmake make
 
 ### 3. 安装 RISC-V 工具链
 
-BL616/BL618 使用 T-Head 扩展指令集，标准 `riscv64-elf-gcc` 无法使用。
+SDK v2.3.38 统一使用博流官方 **RISC-V GCC 14.3 + Picolibc** 工具链（前缀 `riscv64-unknown-elf-`）。不要使用旧版 T-Head/XuanTie GCC 或 Zephyr GCC。
 
 ```bash
-# macOS ARM64 — 社区预编译 T-Head 工具链
-curl -L https://github.com/beckmx/bouffalo_labs_mac_toolchain/releases/download/v1.0/riscv64-unknown-elf-toolchain.tar.gz \
-  | tar xz -C ~/riscv-toolchain
+# macOS ARM64
+mkdir -p ~/toolchains
+curl -L https://github.com/bouffalolab/toolchain/releases/download/default/gcc-riscv-14.3.0-macos-arm64.tar.xz \
+  | tar -xJ -C ~/toolchains
 
-# Linux — SDK 自带工具链，或从 T-Head 官方下载
+# Linux x86_64：下载 gcc-riscv-14.3.0-linux-x86_64.tar.xz
+# Linux ARM64：下载 gcc-riscv-14.3.0-linux-arm64.tar.xz
+# 下载入口：https://github.com/bouffalolab/toolchain/releases/tag/default
 ```
 
-`build_macos.sh` 会自动在 `~/riscv-toolchain/toolchain/bin` 下查找工具链。
+`build_macos.sh` 会查找 `riscv64-unknown-elf-gcc`，并检查版本必须为 14.3。将解压后的 `bin` 目录加入 `PATH` 后即可构建。
 
 ### 4. 编译
 
@@ -111,11 +114,13 @@ bash build_macos.sh strip      # 删除 .o/.a 中间文件，缩小 build 目录
 
 #### Windows 编译
 
-Windows 下先克隆 T-Head 工具链，然后使用仓库自带的脚本：
+Windows 下下载博流官方 GCC 14.3 工具链（Windows x86_64），解压到本地目录。下载入口：
+
+https://github.com/bouffalolab/toolchain/releases/tag/default
+
+将 `TOOLCHAIN_PATH` 指向解压后包含 `bin` 子目录的工具链根目录，然后使用脚本：
 
 ```bat
-git clone https://gitee.com/bouffalolab/toolchain_gcc_t-head_windows.git
-
 build_windows.bat both         rem 构建 Full-Speed + High-Speed 两个版本
 build_windows.bat rebuild      rem LCTech BL616，Full-Speed
 build_windows.bat              rem 增量编译
