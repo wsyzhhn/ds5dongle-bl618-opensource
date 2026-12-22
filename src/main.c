@@ -1060,7 +1060,6 @@ static void usb_task(void *arg)
     uint32_t usb_check_cnt = 0;
 
 #define INPUT_STALE_RELEASE_US (250ULL * 1000ULL) /* release controls, keep ACL */
-#define CONN_WATCHDOG_US (10ULL * 1000000ULL) /* tolerate brief RF fades */
 
     /* PS shortcut state (short press → Win+G, with debounce) */
     bool     ps_debounced    = false;
@@ -1124,14 +1123,6 @@ static void usb_task(void *arg)
             LOG_WRN("[MAIN] HID input stalled; released host controls, keeping BT link\n");
         }
 
-        /* Give the controller 10s to resume reports before treating it as unresponsive. */
-        if (ds5_connected && usb_fwd_count > 0 &&
-            (bflb_mtimer_get_time_us() - last_input_us) > CONN_WATCHDOG_US) {
-            LOG_WRN("[MAIN] Watchdog: no input for 10s, force disconnect\n");
-            bt_hid_host_force_disconnect();
-            last_input_us = bflb_mtimer_get_time_us();
-            usb_fwd_count = 0;
-        }
 
         TickType_t wait = pdMS_TO_TICKS(10);
         if (xQueueReceive(input_queue, raw_report, wait) == pdTRUE) {
