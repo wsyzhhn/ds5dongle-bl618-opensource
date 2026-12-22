@@ -62,6 +62,9 @@ static QueueHandle_t mic_queue;
 static int16_t  pcm_block[ACCUM_SAMPLES * USB_AUDIO_CHANNELS];
 
 static int16_t  spk_resamp[OPUS_FRAME_SAMPLES * 2];
+/* Speaker-only one-pole low-pass state (Q15). Headset and haptic paths bypass it. */
+static int32_t speaker_lp_state[2];
+#define SPEAKER_LP_ALPHA_Q15 19661 /* alpha ~= 0.60, fc ~= 7 kHz at 48 kHz */
 static bool     mic_first_frame;
 static volatile bool encoding_in_progress;
 static volatile bool encoder_reset_pending;
@@ -186,6 +189,25 @@ static void resample_512_480(const int16_t *in, int16_t *out)
     }
 }
 
+/* Low-pass only the controller loudspeaker PCM before Opus encoding.
+ * Keep this after the resampler and strictly outside the haptic/headset paths.
+ * A first-order 7 kHz pole attenuates harsh high-frequency artifacts while
+ * retaining the transient content of game effects. */
+static void speaker_lowpass(int16_t *pcm, uint32_t frames)
+{
+    for (uint32_t i = 0; i < frames; i++) {
+        for (int ch = 0; ch < 2; ch++) {
+            int32_t x = pcm[i * 2 + ch];
+            int32_t y = speaker_lp_state[ch] +
+                (((x - speaker_lp_state[ch]) * SPEAKER_LP_ALPHA_Q15) >> 15);
+            if (y > 32767) y = 32767;
+            if (y < -32768) y = -32768;
+            speaker_lp_state[ch] = y;
+            pcm[i * 2 + ch] = (int16_t)y;
+        }
+    }
+}
+
 /* ---- Haptics: 16:1 point-sample decimation (stereo int16 → stereo int8) ----
  * No low-pass filter — matches wired DS5 behavior (internal haptics also
  * run at 3 kHz without filtering). */
@@ -271,8 +293,6 @@ static bool haptic_channel_silent(const int16_t *in, uint32_t in_samples)
 }
 
 /* ---- Build and send BT report 0x39 (547 bytes, double-frame) ---- */
-#define AUDIO_SEND_FAIL_MAX  50   /* ~1s @ 21ms/frame → force disconnect */
-
 static int send_audio_report(void)
 {
     static uint8_t pkt[DS5_BT_AUDIO_REPORT_SIZE];
@@ -526,6 +546,8 @@ void audio_task(void *arg)
 
                     if (speaker_on) {
                         resample_512_480(slot_pcm, spk_resamp);
+                        if (!plug_headset)
+                            speaker_lowpass(spk_resamp, OPUS_FRAME_SAMPLES);
                         encode_start_us = bflb_mtimer_get_time_us();
                         encoding_in_progress = true;
                         int encoded = opus_encode(encoder, spk_resamp, OPUS_FRAME_SAMPLES,
@@ -548,20 +570,27 @@ void audio_task(void *arg)
                     }
                 }
 
-                if (send_audio_report() != 0) {
+                int send_ret = -1;
+                /* Short bounded retries absorb transient L2CAP/net_buf pressure.
+                 * Never tear down a healthy ACL merely because audio/haptics
+                 * could not be queued for one frame. */
+                for (int retry = 0; retry < 3; retry++) {
+                    send_ret = send_audio_report();
+                    if (send_ret == 0) break;
+                    vTaskDelay(pdMS_TO_TICKS(2));
+                    if (bt_hid_host_get_state() != BT_HID_STATE_CONNECTED)
+                        break;
+                }
+                if (send_ret != 0) {
                     send_fail_streak++;
-                    if (send_fail_streak >= AUDIO_SEND_FAIL_MAX) {
-                        LOG_ERR("[AUDIO] %u consecutive send failures, "
-                                "forcing disconnect\n",
-                                (unsigned)send_fail_streak);
-                        send_fail_streak = 0;
-                        bt_hid_host_disconnect();
-                    } else if (send_fail_streak > 3) {
-                        vTaskDelay(pdMS_TO_TICKS(20));
-                    } else {
-                        vTaskDelay(1);
-                    }
+                    if (send_fail_streak == 4 || (send_fail_streak % 50) == 0)
+                        LOG_WRN("[AUDIO] %lu consecutive frame send failures; keeping BT link\n",
+                                (unsigned long)send_fail_streak);
+                    vTaskDelay(pdMS_TO_TICKS(5));
                 } else {
+                    if (send_fail_streak > 0)
+                        LOG_INF("[AUDIO] BT audio TX recovered after %lu failed frames\n",
+                                (unsigned long)send_fail_streak);
                     send_fail_streak = 0;
                 }
             }
@@ -578,13 +607,18 @@ void audio_task(void *arg)
 
 void audio_set_headset(bool plugged)
 {
-    if (plugged != plug_headset)
+    if (plugged != plug_headset) {
         LOG_INF("[AUDIO] Headset %s\n", plugged ? "plugged" : "unplugged");
+        speaker_lp_state[0] = 0;
+        speaker_lp_state[1] = 0;
+    }
     plug_headset = plugged;
 }
 
 void audio_reset(void)
 {
+    speaker_lp_state[0] = 0;
+    speaker_lp_state[1] = 0;
     packet_counter = 0;
     plug_headset = false;
     mic_enabled = false;
@@ -606,6 +640,8 @@ void audio_reset(void)
 
 void audio_reset_encoder(void)
 {
+    speaker_lp_state[0] = 0;
+    speaker_lp_state[1] = 0;
     memset(opus_slots, 0, sizeof(opus_slots));
     memset(haptic_slots, 0, sizeof(haptic_slots));
     if (encoding_in_progress) {
