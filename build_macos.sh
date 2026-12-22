@@ -42,7 +42,7 @@ esac
 echo "[build] USB:  ${USB_SPEED}"
 
 # ── 环境变量（仅脚本执行期间生效） ──
-export BL_SDK_BASE="${SCRIPT_DIR}/../bouffalo_sdk"
+export BL_SDK_BASE="${BL_SDK_BASE:-${SCRIPT_DIR}/../bouffalo_sdk}"
 export CHIP=bl616
 export BOARD=bl616dk
 
@@ -57,7 +57,7 @@ find_toolchain() {
         "${BL_SDK_BASE}/tools/toolchain_gcc_t-head_linux/bin"
         "${BL_SDK_BASE}/tools/toolchain/bin"
     )
-    local prefixes=("riscv64-unknown-elf-" "riscv64-elf-")
+    local prefixes=("riscv64-unknown-elf-")
 
     for dir in "${search_dirs[@]}"; do
         for prefix in "${prefixes[@]}"; do
@@ -84,10 +84,10 @@ if ! find_toolchain; then
     echo "============================================"
     echo " ERROR: RISC-V toolchain not found"
     echo ""
-    echo " 请安装 riscv64-unknown-elf-gcc 或 riscv64-elf-gcc："
+    echo " 请安装博流官方 GCC 14.3 + Picolibc 工具链（riscv64-unknown-elf-）："
     echo ""
     echo "   macOS (Homebrew):"
-    echo "     brew install riscv64-elf-gcc"
+    echo "     下载：https://github.com/bouffalolab/toolchain/releases/tag/default"
     echo ""
     echo "   安装后重新执行: ./build_macos.sh"
     echo "============================================"
@@ -95,6 +95,13 @@ if ! find_toolchain; then
 fi
 
 export CROSS_COMPILE="$TOOLCHAIN_PREFIX"
+
+GCC_VERSION="$(${TOOLCHAIN_PREFIX}gcc -dumpfullversion -dumpversion 2>/dev/null || true)"
+if [[ "$GCC_VERSION" != 14.3* ]]; then
+    echo "[build] ERROR: SDK v2.3.38 requires Bouffalo GCC 14.3 + Picolibc; found ${GCC_VERSION:-unknown}."
+    echo "         Install the official toolchain from https://github.com/bouffalolab/toolchain/releases/tag/default"
+    exit 1
+fi
 
 # macOS 自带 Make 3.81 不支持 $(file >) 语法，SDK 需要 4.0+
 if command -v gmake &>/dev/null; then
