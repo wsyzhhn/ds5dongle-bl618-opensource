@@ -1105,12 +1105,11 @@ static void usb_task(void *arg)
             send_led_primer();
         }
 
-        /* Connection watchdog: if connected and we've received at least one
-         * report, but then nothing for 3s → controller likely powered off.
-         * Use force_disconnect to bypass HCI ACK (dead controller can't ACK). */
+        /* A brief RF fade can pause HID input without killing the ACL. Give the
+         * controller 10s to resume reports before treating it as unresponsive. */
         if (ds5_connected && usb_fwd_count > 0 &&
             (bflb_mtimer_get_time_us() - last_input_us) > CONN_WATCHDOG_US) {
-            LOG_WRN("[MAIN] Watchdog: no input for 3s, force disconnect\n");
+            LOG_WRN("[MAIN] Watchdog: no input for 10s, force disconnect\n");
             bt_hid_host_force_disconnect();
             last_input_us = bflb_mtimer_get_time_us();
             usb_fwd_count = 0;
