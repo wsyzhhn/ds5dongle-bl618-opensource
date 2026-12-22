@@ -62,6 +62,11 @@ static QueueHandle_t mic_queue;
 static int16_t  pcm_block[ACCUM_SAMPLES * USB_AUDIO_CHANNELS];
 
 static int16_t  spk_resamp[OPUS_FRAME_SAMPLES * 2];
+/* Stateful 1-pole low-pass for the controller speaker path only.
+ * Q15 alpha=0.62 gives an approximate -3 dB cutoff near 8 kHz at 48 kHz. */
+#define SPEAKER_LPF_ALPHA_Q15 20316
+static int32_t speaker_lpf_state[2];
+static bool speaker_lpf_valid;
 static bool     mic_first_frame;
 static volatile bool encoding_in_progress;
 static volatile bool encoder_reset_pending;
@@ -326,6 +331,30 @@ static int send_audio_report(void)
     return ret;
 }
 
+/* Apply only to speaker PCM after resampling. Haptics are extracted
+ * from the untouched USB channels before this function is called. */
+static void speaker_lowpass_inplace(int16_t *pcm, uint32_t frames)
+{
+    if (!pcm || frames == 0)
+        return;
+
+    if (!speaker_lpf_valid) {
+        speaker_lpf_state[0] = pcm[0];
+        speaker_lpf_state[1] = pcm[1];
+        speaker_lpf_valid = true;
+    }
+
+    for (uint32_t i = 0; i < frames; i++) {
+        for (int ch = 0; ch < 2; ch++) {
+            int32_t x = pcm[i * 2 + ch];
+            int32_t y = speaker_lpf_state[ch];
+            y += ((x - y) * SPEAKER_LPF_ALPHA_Q15) >> 15;
+            speaker_lpf_state[ch] = y;
+            pcm[i * 2 + ch] = (int16_t)y;
+        }
+    }
+}
+
 /* ---- Public API ---- */
 
 #define STACK_WORDS(bytes) \
@@ -423,6 +452,9 @@ int audio_init(void)
 
     packet_counter = 0;
     plug_headset = false;
+    speaker_lpf_state[0] = 0;
+    speaker_lpf_state[1] = 0;
+    speaker_lpf_valid = false;
     mic_enabled = false;
     mic_status_pending = false;
     mic_first_frame = false;
@@ -524,6 +556,8 @@ void audio_task(void *arg)
 
                     if (speaker_on) {
                         resample_512_480(slot_pcm, spk_resamp);
+                        if (!plug_headset)
+                            speaker_lowpass_inplace(spk_resamp, OPUS_FRAME_SAMPLES);
                         encode_start_us = bflb_mtimer_get_time_us();
                         encoding_in_progress = true;
                         int encoded = opus_encode(encoder, spk_resamp, OPUS_FRAME_SAMPLES,
@@ -578,8 +612,12 @@ void audio_task(void *arg)
 
 void audio_set_headset(bool plugged)
 {
-    if (plugged != plug_headset)
+    if (plugged != plug_headset) {
         LOG_INF("[AUDIO] Headset %s\n", plugged ? "plugged" : "unplugged");
+        speaker_lpf_state[0] = 0;
+        speaker_lpf_state[1] = 0;
+        speaker_lpf_valid = false;
+    }
     plug_headset = plugged;
 }
 
