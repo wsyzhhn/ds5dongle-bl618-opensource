@@ -116,7 +116,7 @@ Output: `firmware/{board}/ds5dongle-{board}.bin` (~800 KB) plus boot2/partition 
 
 #### Windows
 
-On Windows, download the official Bouffalo GCC 14.3 Windows x86_64 toolchain from https://github.com/bouffalolab/toolchain/releases/tag/default and extract it. Set `TOOLCHAIN_PATH` to the extracted root (the directory containing `bin`), then run:
+On Windows, download `gcc-riscv-14.3.0-windows-x86_64.7z` from the [official Bouffalo GCC 14.3 release](https://github.com/bouffalolab/toolchain/releases/tag/default) and extract it. Set `TOOLCHAIN_PATH` to the extracted root (the directory containing `bin`), then run:
 
 ```bat
 build_windows.bat both         rem build Full-Speed + High-Speed variants
