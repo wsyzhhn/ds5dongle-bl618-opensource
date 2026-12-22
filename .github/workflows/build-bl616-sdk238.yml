@@ -54,7 +54,416 @@ jobs:
         run: |
           set -euo pipefail
           make config
-          grep -Eq '^#define CONFIG_BT_STACK_CLI 0' build/generated/autoconfig.h
+          grep -Eq '^#undef CONFIG_BT_STACK_CLI
+          grep -Eq '^#undef CONFIG_BT_A2DP
+          grep -Eq '^#undef CONFIG_BT_AVRCP
+          grep -Eq '^#undef CONFIG_BT_HFP
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
+ build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_A2DP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_AVRCP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_HFP 0' build/generated/autoconfig.h
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
+ build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_AVRCP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_HFP 0' build/generated/autoconfig.h
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
+ build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_A2DP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_AVRCP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_HFP 0' build/generated/autoconfig.h
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
+ build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_HFP 0' build/generated/autoconfig.h
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
+ build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_A2DP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_AVRCP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_HFP 0' build/generated/autoconfig.h
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
+ build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_AVRCP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_HFP 0' build/generated/autoconfig.h
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
+ build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_A2DP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_AVRCP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_HFP 0' build/generated/autoconfig.h
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
+ build/generated/autoconfig.h
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
+ build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_A2DP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_AVRCP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_HFP 0' build/generated/autoconfig.h
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
+ build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_AVRCP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_HFP 0' build/generated/autoconfig.h
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
+ build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_A2DP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_AVRCP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_HFP 0' build/generated/autoconfig.h
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
+ build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_HFP 0' build/generated/autoconfig.h
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
+ build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_A2DP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_AVRCP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_HFP 0' build/generated/autoconfig.h
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
+ build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_AVRCP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_HFP 0' build/generated/autoconfig.h
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
+ build/generated/autoconfig.h
           grep -Eq '^#define CONFIG_BT_A2DP 0' build/generated/autoconfig.h
           grep -Eq '^#define CONFIG_BT_AVRCP 0' build/generated/autoconfig.h
           grep -Eq '^#define CONFIG_BT_HFP 0' build/generated/autoconfig.h
