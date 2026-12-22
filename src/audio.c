@@ -601,6 +601,8 @@ void audio_set_headset(bool plugged)
 
 void audio_reset(void)
 {
+    speaker_lp_state[0] = 0;
+    speaker_lp_state[1] = 0;
     packet_counter = 0;
     plug_headset = false;
     mic_enabled = false;
