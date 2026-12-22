@@ -271,8 +271,6 @@ static bool haptic_channel_silent(const int16_t *in, uint32_t in_samples)
 }
 
 /* ---- Build and send BT report 0x39 (547 bytes, double-frame) ---- */
-#define AUDIO_SEND_FAIL_MAX  50   /* ~1s @ 21ms/frame → force disconnect */
-
 static int send_audio_report(void)
 {
     static uint8_t pkt[DS5_BT_AUDIO_REPORT_SIZE];
@@ -550,17 +548,19 @@ void audio_task(void *arg)
 
                 if (send_audio_report() != 0) {
                     send_fail_streak++;
-                    if (send_fail_streak >= AUDIO_SEND_FAIL_MAX) {
-                        LOG_ERR("[AUDIO] %u consecutive send failures, "
-                                "forcing disconnect\n",
+                    if (send_fail_streak == 50 ||
+                        (send_fail_streak > 50 && (send_fail_streak % 50) == 0)) {
+                        LOG_WRN("[AUDIO] %u consecutive BT send failures; "
+                                "retrying without tearing down the link\n",
                                 (unsigned)send_fail_streak);
-                        send_fail_streak = 0;
-                        bt_hid_host_disconnect();
-                    } else if (send_fail_streak > 3) {
-                        vTaskDelay(pdMS_TO_TICKS(20));
-                    } else {
-                        vTaskDelay(1);
                     }
+                    /* Keep the HID link alive during transient TX congestion.
+                     * Each next audio frame retries through the normal L2CAP
+                     * send path; ACL supervision handles a genuinely dead link. */
+                    if (send_fail_streak > 3)
+                        vTaskDelay(pdMS_TO_TICKS(20));
+                    else
+                        vTaskDelay(1);
                 } else {
                     send_fail_streak = 0;
                 }
