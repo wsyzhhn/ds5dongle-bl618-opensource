@@ -323,6 +323,15 @@ static void on_hid_input(const uint8_t *data, uint16_t len)
     }
 
     if (len >= DS5_BT_INPUT_REPORT_SIZE) {
+        if (!ds5_validate_bt_input_report(data, len)) {
+            static uint32_t invalid_input_reports = 0;
+            invalid_input_reports++;
+            if (invalid_input_reports <= 3 || (invalid_input_reports % 256) == 0) {
+                LOG_WRN("[MAIN] Dropped invalid BT input report (len=%u, count=%lu)\\n",
+                        len, (unsigned long)invalid_input_reports);
+            }
+            return;
+        }
         if (!first_input_logged) {
             first_input_logged = true;
             LOG_INF("[MAIN] First input report received (%d bytes)\n", len);
