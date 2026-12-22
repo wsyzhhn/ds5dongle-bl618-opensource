@@ -50,6 +50,22 @@ static inline void write_le32(uint8_t *p, uint32_t v)
     p[3] = (v >> 24) & 0xFF;
 }
 
+bool ds5_validate_bt_input_report(const uint8_t *data, uint16_t len)
+{
+    if (!data || len < DS5_BT_INPUT_REPORT_SIZE)
+        return false;
+
+    if (data[0] != DS5_BT_INPUT_REPORT_ID)
+        return false;
+
+    /* DualSense BT input CRC covers the 74-byte report body, prefixed by 0xA1.
+     * The transmitted CRC occupies the final four bytes in little-endian order. */
+    uint32_t expected = ds5_crc32(DS5_BT_INPUT_CRC_SEED, data,
+                                  DS5_BT_INPUT_REPORT_SIZE - 4);
+    uint32_t received = read_le32(&data[DS5_BT_INPUT_REPORT_SIZE - 4]);
+    return expected == received;
+}
+
 int ds5_parse_bt_input(const uint8_t *data, uint16_t len, struct ds5_input_state *state)
 {
     if (!data || !state || len < DS5_BT_INPUT_REPORT_SIZE)
