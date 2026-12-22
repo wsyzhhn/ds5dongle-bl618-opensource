@@ -114,9 +114,7 @@ bash build_macos.sh strip      # 删除 .o/.a 中间文件，缩小 build 目录
 
 #### Windows 编译
 
-Windows 下下载博流官方 GCC 14.3 工具链（Windows x86_64），解压到本地目录。下载入口：
-
-https://github.com/bouffalolab/toolchain/releases/tag/default
+Windows 下下载博流官方 GCC 14.3 工具链（Windows x86_64，`gcc-riscv-14.3.0-windows-x86_64.7z`），解压到本地目录。可从[官方 Release](https://github.com/bouffalolab/toolchain/releases/tag/default)下载。
 
 将 `TOOLCHAIN_PATH` 指向解压后包含 `bin` 子目录的工具链根目录，然后使用脚本：
 
