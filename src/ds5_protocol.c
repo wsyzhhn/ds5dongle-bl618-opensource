@@ -68,10 +68,7 @@ bool ds5_validate_bt_input_report(const uint8_t *data, uint16_t len)
 
 int ds5_parse_bt_input(const uint8_t *data, uint16_t len, struct ds5_input_state *state)
 {
-    if (!data || !state || len < DS5_BT_INPUT_REPORT_SIZE)
-        return -1;
-
-    if (data[0] != DS5_BT_INPUT_REPORT_ID)
+    if (!state || !ds5_validate_bt_input_report(data, len))
         return -1;
 
     memset(state, 0, sizeof(*state));
