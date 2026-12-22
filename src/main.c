@@ -1045,11 +1045,9 @@ static void usb_task(void *arg)
 
     uint8_t raw_report[DS5_BT_INPUT_REPORT_SIZE];
     uint64_t last_activity_us = bflb_mtimer_get_time_us();
-    uint64_t last_input_us    = bflb_mtimer_get_time_us();
     bool inactive_disconnected = false;
     uint32_t usb_check_cnt = 0;
 
-#define CONN_WATCHDOG_US (3ULL * 1000000ULL)  /* 3 seconds without input → force disconnect */
 
     /* PS shortcut state (short press → Win+G, with debounce) */
     bool     ps_debounced    = false;
@@ -1096,20 +1094,8 @@ static void usb_task(void *arg)
             send_led_primer();
         }
 
-        /* Connection watchdog: if connected and we've received at least one
-         * report, but then nothing for 3s → controller likely powered off.
-         * Use force_disconnect to bypass HCI ACK (dead controller can't ACK). */
-        if (ds5_connected && usb_fwd_count > 0 &&
-            (bflb_mtimer_get_time_us() - last_input_us) > CONN_WATCHDOG_US) {
-            LOG_WRN("[MAIN] Watchdog: no input for 3s, force disconnect\n");
-            bt_hid_host_force_disconnect();
-            last_input_us = bflb_mtimer_get_time_us();
-            usb_fwd_count = 0;
-        }
-
         TickType_t wait = pdMS_TO_TICKS(10);
         if (xQueueReceive(input_queue, raw_report, wait) == pdTRUE) {
-            last_input_us = bflb_mtimer_get_time_us();
             usb_fwd_count++;
             if (usb_fwd_count == 1)
                 LOG_DBG("[USB-FWD] First BT→USB input forwarded\n");
