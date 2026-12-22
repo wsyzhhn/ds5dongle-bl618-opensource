@@ -328,7 +328,7 @@ static void on_hid_input(const uint8_t *data, uint16_t len)
         static uint32_t bad_crc_count;
         bad_crc_count++;
         if (bad_crc_count == 1 || (bad_crc_count % 100) == 0)
-            LOG_WRN("[HID] Dropped input report: CRC mismatch (count=%lu)\\n",
+            LOG_WRN("[HID] Dropped input report: CRC mismatch (count=%lu)\n",
                     (unsigned long)bad_crc_count);
         return;
     }
