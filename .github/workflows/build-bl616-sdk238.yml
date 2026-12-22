@@ -42,6 +42,23 @@ jobs:
           "$GCC_BIN/riscv64-unknown-elf-gcc" --version
           "$GCC_BIN/riscv64-unknown-elf-gcc" -dumpfullversion -dumpversion | grep -q '^14\.3'
 
+      - name: Validate Bluetooth Kconfig selections
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make config
+          grep -Eq '^#define CONFIG_BT_STACK_CLI 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_A2DP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_AVRCP 0' build/generated/autoconfig.h
+          grep -Eq '^#define CONFIG_BT_HFP 0' build/generated/autoconfig.h
+
       - name: Build LCTech BL616 (Full-Speed)
         shell: bash
         env:
