@@ -14,6 +14,7 @@
 #define DS5_FEATURE_REPORT_FIRMWARE    0x20
 
 #define DS5_BT_INPUT_REPORT_SIZE  78
+#define DS5_BT_INPUT_CRC_SEED     0xA1
 #define DS5_BT_OUTPUT_REPORT_SIZE 78
 #define DS5_BT_OUTPUT_CRC_SEED    0xA2
 #define DS5_BT_FEATURE_CRC_SEED  0x53
@@ -148,6 +149,12 @@ struct ds5_output_state {
     bool enable_player_led;
     bool enable_trigger;
 };
+
+/**
+ * Validate a complete DualSense Bluetooth input report (length, ID and CRC32).
+ * Extra trailing transport bytes are ignored; truncated reports are rejected.
+ */
+bool ds5_validate_bt_input_report(const uint8_t *data, uint16_t len);
 
 /**
  * Parse a BT input report (Report ID 0x31) into structured state.
