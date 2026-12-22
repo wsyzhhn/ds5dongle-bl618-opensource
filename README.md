@@ -49,10 +49,10 @@ If the host does not supply power over USB, the board needs separate power via i
 > The official Bouffalo SDK will **not** work with this project — it is missing the required BT HID net_buf pools and USB Audio request handling. You must use the project's SDK fork:
 
 ```bash
-git clone https://github.com/sqlCRT/bouffalo_sdk.git bouffalo_sdk
+git clone -b upgrade/v2.3.38-ds5dongle https://github.com/wsyzhhn/bouffalo_sdk.git ../bouffalo_sdk
 ```
 
-The build script expects the SDK in `../bouffalo_sdk` (a sibling directory of this repository) and builds against the fork's `master` branch. The fork is based on upstream v2.3.28 with targeted DS5Dongle BL618 modifications; see its README for details.
+The build script expects the SDK in `../bouffalo_sdk`. Use the `upgrade/v2.3.38-ds5dongle` branch shown above. It is based on upstream v2.3.38 and carries the DS5Dongle Bluetooth HID pool, BR/EDR L2CAP flow-control, USB Audio, and BL616 flash compatibility patches.
 
 ### 2. Dependencies
 
@@ -67,17 +67,20 @@ sudo apt install cmake make
 
 ### 3. RISC-V Toolchain
 
-BL616/BL618 uses the T-Head extended ISA. A standard `riscv64-elf-gcc` will not work.
+SDK v2.3.38 requires Bouffalo's **RISC-V GCC 14.3 + Picolibc** toolchain (`riscv64-unknown-elf-`). Do not use the legacy T-Head/XuanTie GCC or Zephyr GCC.
 
 ```bash
-# macOS ARM64 — community pre-built T-Head toolchain
-curl -L https://github.com/beckmx/bouffalo_labs_mac_toolchain/releases/download/v1.0/riscv64-unknown-elf-toolchain.tar.gz \
-  | tar xz -C ~/riscv-toolchain
+# macOS ARM64
+mkdir -p ~/toolchains
+curl -L https://github.com/bouffalolab/toolchain/releases/download/default/gcc-riscv-14.3.0-macos-arm64.tar.xz \
+  | tar -xJ -C ~/toolchains
 
-# Linux — the SDK ships its own toolchain, or download from T-Head
+# Linux x86_64: download gcc-riscv-14.3.0-linux-x86_64.tar.xz
+# Linux ARM64: download gcc-riscv-14.3.0-linux-arm64.tar.xz
+# Downloads: https://github.com/bouffalolab/toolchain/releases/tag/default
 ```
 
-`build_macos.sh` auto-detects the toolchain under `~/riscv-toolchain/toolchain/bin`.
+`build_macos.sh` finds `riscv64-unknown-elf-gcc` and verifies that it is version 14.3. Add the extracted `bin` directory to `PATH` before building.
 
 ### 4. Build
 
@@ -113,11 +116,9 @@ Output: `firmware/{board}/ds5dongle-{board}.bin` (~800 KB) plus boot2/partition 
 
 #### Windows
 
-On Windows, clone the T-Head toolchain and use the provided script:
+On Windows, download the official Bouffalo GCC 14.3 Windows x86_64 toolchain from https://github.com/bouffalolab/toolchain/releases/tag/default and extract it. Set `TOOLCHAIN_PATH` to the extracted root (the directory containing `bin`), then run:
 
 ```bat
-git clone https://gitee.com/bouffalolab/toolchain_gcc_t-head_windows.git
-
 build_windows.bat both         rem build Full-Speed + High-Speed variants
 build_windows.bat rebuild      rem LCTech BL616, Full-Speed
 build_windows.bat              rem incremental build
