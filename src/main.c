@@ -312,7 +312,7 @@ static void on_hid_primer(void)
 
 static void on_hid_input(const uint8_t *data, uint16_t len)
 {
-    if (len < 3) return;
+    if (len < 3 || data[0] != DS5_BT_INPUT_REPORT_ID) return;
 
     /* data[0] = report ID (0x31), data[1] = flags */
     if ((data[1] >> 1) & 1) {
