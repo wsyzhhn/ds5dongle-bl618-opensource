@@ -625,6 +625,9 @@ void audio_reset(void)
 {
     packet_counter = 0;
     plug_headset = false;
+    speaker_lpf_state[0] = 0;
+    speaker_lpf_state[1] = 0;
+    speaker_lpf_valid = false;
     mic_enabled = false;
     mic_status_pending = false;
     mic_first_frame = false;
