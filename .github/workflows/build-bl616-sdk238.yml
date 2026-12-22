@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/input-report-integrity-sdk238-review
+      - test/stable-audio-filter-v1
   workflow_dispatch:
 
 jobs:
