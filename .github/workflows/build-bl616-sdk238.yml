@@ -1,0 +1,60 @@
+name: BL616 build (SDK 2.3.38)
+
+on:
+  push:
+    branches:
+      - fix/input-report-integrity-sdk238-review
+  workflow_dispatch:
+
+jobs:
+  build-bl616:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout DS5Dongle
+        uses: actions/checkout@v4
+
+      - name: Checkout patched Bouffalo SDK v2.3.38
+        uses: actions/checkout@v4
+        with:
+          repository: wsyzhhn/bouffalo_sdk
+          ref: upgrade/v2.3.38-ds5dongle
+          path: bouffalo_sdk
+
+      - name: Install GCC 14.3 + Picolibc toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bouffalo-toolchain"
+          curl -fL --retry 3 \
+            https://github.com/bouffalolab/toolchain/releases/download/default/gcc-riscv-14.3.0-linux-x86_64.tar.xz \
+            -o "$RUNNER_TEMP/gcc-riscv-14.3.0-linux-x86_64.tar.xz"
+          tar -xJf "$RUNNER_TEMP/gcc-riscv-14.3.0-linux-x86_64.tar.xz" -C "$RUNNER_TEMP/bouffalo-toolchain"
+          GCC_BIN="$(find "$RUNNER_TEMP/bouffalo-toolchain" -type f -name riscv64-unknown-elf-gcc -print -quit | xargs -r dirname)"
+          test -n "$GCC_BIN"
+          echo "$GCC_BIN" >> "$GITHUB_PATH"
+          "$GCC_BIN/riscv64-unknown-elf-gcc" --version
+          "$GCC_BIN/riscv64-unknown-elf-gcc" -dumpfullversion -dumpversion | grep -q '^14\.3'
+
+      - name: Build LCTech BL616 (Full-Speed)
+        shell: bash
+        env:
+          BL_SDK_BASE: ${{ github.workspace }}/bouffalo_sdk
+          CROSS_COMPILE: riscv64-unknown-elf-
+          CHIP: bl616
+          BOARD: bl616dk
+          BOARD_LCTECH_616: "1"
+          FORCE_FS: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds5dongle-bl616-sdk238
+          path: |
+            build/build_out/ds5dongle_bl618_bl616.bin
+            build/build_out/boot2_bl616_isp_release_v8.1.8.bin
+            build/build_out/partition.bin
+          if-no-files-found: error
